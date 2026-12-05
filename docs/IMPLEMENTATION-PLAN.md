@@ -113,7 +113,7 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 | Task | Status | Output or next action |
 |---|---|---|
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
-| 2 | Fetch running, 2026-12-05 | The WSL user service is downloading the full cache. Check the Task 2 handoff for the latest verified checkpoint and resume command. |
+| 2 | Complete, 2026-12-05 | Verified 77,446 unique files totaling 440,349,624,105 bytes. The cache and reports are ready for Task 3. |
 | 3 | Pending | Provision the offline target from the verified cache. |
 | 4 | Pending | Assemble the bootable installer image. |
 | 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
@@ -162,8 +162,18 @@ LD_LIBRARY_PATH="$toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRA
 ```
 
 - The ISO was copied from Windows Downloads and verified against the SHA-256 recorded from Canonical's signed checksum list. The resume check reused its 6,482,409,472 verified bytes. The downloader can also seed matching Docker packages from `D:\nomad-payload`.
-- Preserve `/mnt/c/Users/Joe/NOMAD/cache`, including partial downloads and the registry staging directory, and `/home/joe-wsl/nomad-build/fetch.sqlite3` and its SQLite sidecars. The journal records each published file's size and SHA-256 for reuse. The current fetch runs as the transient WSL user service `nomad-task2-fetch.service`. Use `systemctl --user status nomad-task2-fetch.service` to check it and `tail -f /home/joe-wsl/nomad-build/fetch.log` to follow the log. If the service exits without a complete manifest, run the command above again.
-- The lock points all 12 image entries to `images/nomad-linux-amd64.tar`. The archive keeps each shared registry object once and retains the pinned manifests and deployment image names. A Docker load using two pinned images under temporary tags returned the expected linux/amd64 manifest digests. The full archive still needs to finish.
-- In the live run, the 123,980,647,016-byte Wikipedia archive and 140,205,775,731-byte planet archive are still downloading. The remaining payload and final reconciliation are pending. The pinned Kolibri database matched all 77,315 locked resource records, and a separately fetched Studio resource passed its checksum and size checks.
-- At 11:49 CST on 2026-12-05, Ubuntu WSL reported `nomad-task2-fetch.service` active. Both large downloads were progressing. The refreshed capacity report on C: records 17 published files totaling 7,569,467,534 verified bytes and marks the cache incomplete. The live estimates for the Wikipedia and planet transfers were about 27 and 42 hours respectively at their observed rates.
-- On completion, `C:\Users\Joe\NOMAD\output\cache-manifest.json` must show `complete: true` and list the verified SHA-256 and size of each payload file. `capacity.json` then reports the measured cache totals separately from estimated image and target sizes. The Protomaps `world.pmtiles` layer is generated from the locked planet file for the image.
+- The Ubuntu WSL run under `nomad-task2-fetch.service` finished at 15:15 CST on 2026-12-05 with zero failures. The log is `/home/joe-wsl/nomad-build/fetch.log`. Preserve `/mnt/c/Users/Joe/NOMAD/cache` and the verification journal `/home/joe-wsl/nomad-build/fetch.sqlite3`.
+- `C:\Users\Joe\NOMAD\output\cache-manifest.json` reports `complete: true`. Its lock fingerprint, full set of destinations, locked sizes, published SHA-256 digests and all 12 image references matched the lock. The fetch confirmed the English Wikipedia `maxi` metadata and reconciled all 77,315 Kolibri resources, all four Ollama tags and their blobs, and all 14 openFDA partitions.
+- The 5,051,248,640-byte `images/nomad-linux-amd64.tar` retains all 12 pinned manifests and deployment names, with shared registry objects stored once. A Docker load using two pinned images under temporary tags returned the expected linux/amd64 manifest digests. Task 3 uses the complete archive for offline provisioning. The Protomaps `world.pmtiles` layer is generated from the locked planet file for the image.
+- `C:\Users\Joe\NOMAD\output\capacity.json` records the measured cache size. The current image estimate is 450,230,358,412 bytes and the peak internal target estimate is 508,821,246,310 bytes, which fits a nominal 1 TB drive. Later tasks measure the actual requirements.
+
+| Verified cache content | Unique bytes |
+|---|---:|
+| Wikipedia | 123,980,647,016 |
+| Maps | 140,215,536,732 |
+| Courses | 67,053,461,719 |
+| Curated archives | 88,507,523,558 |
+| Models | 7,102,777,828 |
+| Drug data | 1,879,608,616 |
+| Platform dependencies | 11,610,068,636 |
+| Total | 440,349,624,105 |
