@@ -19,6 +19,7 @@ from pathlib import Path
 COMMIT = "932d2a5de9a40108de74e97d3ccfcc52345ce30e"
 RELEASE = "v1.35.2"
 ISO = "ubuntu-26.04.1-desktop-amd64.iso"
+IMAGE_ARCHIVE = "images/nomad-linux-amd64.tar"
 UBUNTU = "https://releases.ubuntu.com/26.04/"
 UBUNTU_KEY = "843938DF228D22F7B3742BC0D94AA3F0EFE21092"
 REPO = "Crosstalk-Solutions/project-nomad"
@@ -150,7 +151,7 @@ def image(ref):
     layers = [config, *content["layers"]]
     digest = sha(manifest)
     return [artifact(f"image:{ref}", digest, base + "manifests/" + digest,
-                     f"images/{digest.removeprefix('sha256:')}.tar",
+                     IMAGE_ARCHIVE,
                      digest=digest, import_method="docker-load", reference=ref, platform="linux/amd64",
                      compressed_registry_bytes=len(manifest) + sum(x["size"] for x in layers),
                      manifest_bytes=len(manifest), layers=layers)]

@@ -36,17 +36,28 @@ def volume(path):
     return windows_drive[1].upper() + ":" if windows_drive else None
 
 
-def capacity(lock, args):
-    groups = {}
+def capacity(lock, args, verified=None, cache_complete=False):
+    verified = verified or {}
+    groups, actual_groups = {}, {}
     sizes_unknown = []
     for item in upstream.iter_artifacts(lock):
         category = item["id"].split(":", 1)[0]
         if category == "zim" and "wikipedia" in item.get("memberships", []):
             category = "wikipedia"
-        groups[category] = groups.get(category, 0) + (item["bytes"] or 0)
-        if item["bytes"] is None:
+        if category == "image":
+            continue
+        record = verified.get(item["destination"])
+        size = record["bytes"] if record else item["bytes"]
+        groups[category] = groups.get(category, 0) + (size or 0)
+        if record:
+            actual_groups[category] = actual_groups.get(category, 0) + size
+        if size is None:
             sizes_unknown.append(item["id"])
     groups["models"] = groups.pop("ollama", 0) + groups.pop("ollama-blob", 0)
+    actual_groups["models"] = actual_groups.pop("ollama", 0) + actual_groups.pop("ollama-blob", 0)
+    image_record = verified.get(upstream.IMAGE_ARCHIVE)
+    if image_record:
+        groups["image"] = actual_groups["image"] = image_record["bytes"]
     known_cache = sum(groups.values())
     images = [item for item in lock["artifacts"] if item.get("import_method") == "docker-load"]
     registry_layers = {layer["digest"]: layer["size"] for image in images for layer in image["layers"]}
@@ -54,10 +65,12 @@ def capacity(lock, args):
     # Direct-copy content is a lower bound. Add explicit planning allowances
     # until the later tasks can measure expansion, staging and filesystem overhead.
     internal_floor = sum(groups.get(key, 0) for key in ("zim", "wikipedia", "kolibri", "models", "maps"))
-    docker_exports = 3 * compressed_images
-    cache_estimate = known_cache + docker_exports
+    docker_exports = image_record["bytes"] if image_record else 3 * compressed_images
+    if not image_record:
+        sizes_unknown += [item["id"] for item in images]
+    cache_estimate = known_cache if image_record else known_cache + docker_exports
     image_estimate = math.ceil(cache_estimate * 1.02) + GIB
-    target_estimate = internal_floor + 2 * docker_exports + 10 * groups.get("openfda", 0) + 40 * GIB
+    target_estimate = internal_floor + docker_exports + 3 * compressed_images + 10 * groups.get("openfda", 0) + 40 * GIB
     wsl_backing = volume(args.wsl_volume)
     placements = [
         ("cache", args.cache, known_cache, cache_estimate, volume(args.cache) or wsl_backing),
@@ -77,13 +90,17 @@ def capacity(lock, args):
         record["planning_bytes_if_concurrent"] += estimate
         record["allocations"][purpose] = {
             "path": str(path), "lower_bound_bytes": lower_bound,
-            "planning_bytes": estimate, "actual_required_bytes": None,
+            "planning_bytes": estimate,
+            "actual_required_bytes": known_cache if purpose == "cache" and cache_complete else None,
         }
         if physical_volume:
             record["physical_free_bytes_observed"] = shutil.disk_usage(
                 Path("/mnt") / physical_volume[0].lower()).free
     return {
         "selection_ready": lock["ready"],
+        "cache_complete": cache_complete,
+        "verified_cache_bytes_by_group": actual_groups,
+        "verified_cache_bytes": sum(actual_groups.values()),
         "known_cache_bytes_by_group": groups,
         "known_cache_bytes": known_cache,
         "registry_compressed_bytes_before_layer_deduplication": compressed_images,
@@ -111,7 +128,7 @@ def capacity(lock, args):
         "planning_assumptions": [
             "Docker exports use three times their compressed registry size before layer deduplication.",
             "The final image adds 2% plus 1 GiB for partitions, filesystems and derived map assets.",
-            "The target stages Docker archives and reserves an equal amount for loaded images.",
+            "The target stages the Docker archive and reserves three times compressed registry bytes for loaded images.",
             "The target reserves ten times the openFDA ZIP size for staging, expansion and indexing.",
             "The target reserves 40 GiB for Ubuntu, local packages and free-space margin.",
             "The WSL temporary workspace and VM overhead each reserve 8 GiB.",
@@ -144,7 +161,7 @@ def main():
     parser.add_argument("--wsl-volume", type=Path, default=Path("/mnt/c"))
     parser.add_argument("--iso", type=Path, help="local Ubuntu 26.04.1 Desktop amd64 ISO")
     args = parser.parse_args()
-    if args.action != "prepare":
+    if args.action in ("build", "verify"):
         print(f"{args.action} is scheduled for a later task", file=sys.stderr)
         return 2
 
@@ -158,6 +175,29 @@ def main():
         args.output.mkdir(parents=True, exist_ok=True)
         print(f"Cache directory {args.cache}", flush=True)
         print(f"Output directory {args.output}", flush=True)
+        if args.action == "fetch":
+            from fetch import fetch
+
+            lock = json.loads(LOCK.read_text()) if LOCK.is_file() else None
+            args.cache.mkdir(parents=True, exist_ok=True)
+            with (args.cache / ".fetch.lock").open("a") as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                verified, complete = fetch(lock, args, write_json)
+                result = capacity(lock, args, verified, complete)
+                report = args.output / "capacity.json"
+                write_json(report, result)
+                groups = result["verified_cache_bytes_by_group"]
+                labels = {
+                    "Wikipedia": ("wikipedia",), "Maps": ("maps",), "Courses": ("kolibri",),
+                    "Curated archives": ("zim",), "Models": ("models",), "Drug data": ("openfda",),
+                }
+                for label, keys in labels.items():
+                    print(f"{label}: {sum(groups.get(key, 0) for key in keys):,} bytes")
+                assigned = {key for keys in labels.values() for key in keys}
+                platform = sum(size for key, size in groups.items() if key not in assigned)
+                print(f"Platform dependencies: {platform:,} bytes")
+                print(f"Capacity estimate {report}")
+                return 0 if complete else 1
         with (args.workspace / ".prepare.lock").open("a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
             lock = json.loads(LOCK.read_text()) if LOCK.is_file() else None
@@ -173,8 +213,8 @@ def main():
             for blocker in lock["blockers"]:
                 print(f"{blocker['id']}: {blocker['error']}", file=sys.stderr)
             return 0 if lock["ready"] else 1
-    except (OSError, ValueError) as error:
-        print(f"prepare: {error}", file=sys.stderr)
+    except (ImportError, OSError, ValueError) as error:
+        print(f"{args.action}: {error}", file=sys.stderr)
         return 1
 
 

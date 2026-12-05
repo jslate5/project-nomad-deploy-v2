@@ -113,7 +113,7 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 | Task | Status | Output or next action |
 |---|---|---|
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
-| 2 | Pending | Run `$nomad-task 2` to implement and complete `fetch` from the committed lock and existing cache. |
+| 2 | In progress | `fetch` is implemented. Full cache verification is pending. Resume with the WSL command in the Task 2 handoff. |
 | 3 | Pending | Provision the offline target from the verified cache. |
 | 4 | Pending | Assemble the bootable installer image. |
 | 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
@@ -147,3 +147,22 @@ nomad.ps1 fetch
 | Peak installed target, compared separately with a nominal 1 TB disk | Laptop internal drive | 518,934,289,367 |
 
 C: had 3,374,691,143,680 bytes free and the WSL filesystem had 1,012,648,304,640 bytes free when the report was written. The cache includes 435,298,375,465 bytes with known sizes. The report lists image export sizes as unknown and uses planning allowances for exports, installed files, indexing, staging and filesystem overhead. The peak target estimate fits a nominal 1 TB drive. The following tasks will measure the actual requirements.
+
+
+### Task 2 handoff
+
+Run from the repository in Ubuntu WSL. The package requirements are `python3-requests`, `xorriso`, `b3sum`, and `zim-tools`. The optional `aria2` package speeds up the planet and illustrated Wikipedia transfers. Keep it available when resuming a download with an existing `.aria2` sidecar. The current WSL workspace contains unpacked Ubuntu packages for the verification tools and aria2. Run the following command to use those copies and the default Windows cache and output paths.
+
+```bash
+cd /home/joe-wsl/Repositories/project-nomad-deploy-v2
+toolroot=/home/joe-wsl/nomad-build/fetch-tools
+PATH="$toolroot/usr/bin:$PATH" \
+LD_LIBRARY_PATH="$toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+./nomad fetch --iso /mnt/c/Users/Joe/Downloads/ubuntu-26.04.1-desktop-amd64.iso
+```
+
+- The ISO was copied from Windows Downloads and verified against the SHA-256 recorded from Canonical's signed checksum list. The resume check reused its 6,482,409,472 verified bytes. The downloader can also seed matching Docker packages from `D:\nomad-payload`.
+- Preserve `/mnt/c/Users/Joe/NOMAD/cache`, including partial downloads and the registry staging directory, and `/home/joe-wsl/nomad-build/fetch.sqlite3` and its SQLite sidecars. The journal records each published file's size and SHA-256 for reuse. The current fetch runs as the transient WSL user service `nomad-task2-fetch.service`. Use `systemctl --user status nomad-task2-fetch.service` to check it and `tail -f /home/joe-wsl/nomad-build/fetch.log` to follow the log. If the service exits without a complete manifest, run the command above again.
+- The lock points all 12 image entries to `images/nomad-linux-amd64.tar`. The archive keeps each shared registry object once and retains the pinned manifests and deployment image names. A Docker load using two pinned images under temporary tags returned the expected linux/amd64 manifest digests. The full archive still needs to finish.
+- In the live run, the 123,980,647,016-byte Wikipedia archive and 140,205,775,731-byte planet archive are still downloading. The remaining payload and final reconciliation are pending. The pinned Kolibri database matched all 77,315 locked resource records, and a separately fetched Studio resource passed its checksum and size checks.
+- On completion, `C:\Users\Joe\NOMAD\output\cache-manifest.json` must show `complete: true` and list the verified SHA-256 and size of each payload file. `capacity.json` then reports the measured cache totals separately from estimated image and target sizes. The Protomaps `world.pmtiles` layer is generated from the locked planet file for the image.
