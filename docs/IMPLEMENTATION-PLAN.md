@@ -107,3 +107,43 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 - Keep verification small. Reconcile the installed inventory with the locked selection, including the complete US curriculum channel. Compare Ollama’s installed tags and manifest digests with the four required tags in the lock and confirm NOMAD lists the installed models offline. Report expected, installed and missing tag counts. Open one course lesson and a city-scale map, get one local chat reply from the CPU-capable default, index a tiny document with the embedding model, and return one local FDA search result. Check that Data Tools and Notes are openable. Fix failures through the responsible build step and rerun only what the fix affects. Record the tested image hash, peak and final disk use, and observed results in the handoff.
 - Write one short README with the exact Windows commands to install the builder, choose storage, resume downloads, build and verify. Include the output path, image hash and measured drive sizes. For physical use, open Rufus, select the image, identify the external drive by model and capacity, and write it in raw/DD mode if Rufus offers a choice. For an external SSD, Rufus may require **Show advanced drive properties → List USB Hard Drives**. Explain the separate internal-disk confirmation on the laptop, the tested UEFI/Secure Boot setting, when to remove the installer, how to recognize readiness, and how to open NOMAD from another device on private Wi-Fi. [Rufus drive selection](https://github.com/pbatard/rufus/wiki/FAQ#why-doesnt-rufus-list-external-hdds-by-default) Explain how to reuse the SSD on another compatible computer, including the required CPU architecture, UEFI boot, storage, and confirmed internal-disk erasure.
 - **Finish when** the complete image has installed and served content in the offline VM and the README gives the operator everything needed for Rufus. Identify physical boot and the laptop’s actual Wi-Fi adapter as unverified until the hardware arrives. The VM result and finished image are the deliverables available now.
+
+## Task progress
+
+| Task | Status | Output or next action |
+|---|---|---|
+| 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
+| 2 | Pending | Run `$nomad-task 2` to implement and complete `fetch` from the committed lock and existing cache. |
+| 3 | Pending | Provision the offline target from the verified cache. |
+| 4 | Pending | Assemble the bootable installer image. |
+| 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
+
+### Task 1 handoff
+
+Windows PowerShell 5.1.26100.9818 ran the following commands with process execution policy `Bypass`. The installer adds `C:\Users\Joe\AppData\Local\NOMAD\bin` to the current user's PATH and saves the chosen Windows cache and output directories in `config.json` beside `nomad.ps1`. Pass `-Cache` and `-Output` to the install script to choose different locations, including Windows paths with spaces.
+
+```powershell
+$repo = '\\wsl.localhost\Ubuntu\home\joe-wsl\Repositories\project-nomad-deploy-v2'
+& (Join-Path $repo 'Install-Nomad.ps1')
+$iso = 'C:\Users\Joe\Downloads\ubuntu-26.04.1-desktop-amd64.iso'
+nomad.ps1 prepare -Cache 'C:\Users\Joe\NOMAD\cache with spaces' -Iso $iso
+nomad.ps1 prepare -Iso $iso
+nomad.ps1 fetch
+```
+
+- The space-path run printed `/mnt/c/Users/Joe/NOMAD/cache with spaces` in WSL. It returned exit 1 during dependency resolution. After the resolver fixes, the default-path run wrote the ready lock and capacity report and returned exit 0. The reserved `fetch` action returned Linux exit 2 through the launcher.
+- The Linux entry point is `./nomad prepare --iso /mnt/c/Users/Joe/Downloads/ubuntu-26.04.1-desktop-amd64.iso`. A fresh resolution requires Python 3.11+, curl, GnuPG, xorriso, APT and the Ubuntu archive keyring in WSL. A rerun with the completed lock refreshes the capacity report using that frozen selection.
+- Verified the existing Ubuntu ISO against Canonical's signed checksum list. APT selected four Docker packages against the ISO's `/casper/minimal.standard.en.manifest.full`. The matching ISO in Windows Downloads and matching Docker packages under `D:\nomad-payload` can seed Task 2 after it verifies their hashes. The two NOMAD sidecar tags are independently versioned and are pinned by their amd64 manifest digests.
+- The lock contains 61 unique ZIMs including complete illustrated English Wikipedia dated 2026-02, the 2026-12-05 Protomaps planet archive with zoom levels through 15, Khan Academy channel version 5 with 77,315 unique files, all 14 partitions of the 2026-12-04 openFDA drug-label export, and 12 amd64 images. The four Ollama tags and 16 unique blobs total 7,102,777,828 bytes including manifests. The CPU default is `llama3.2:1b-text-q2_K`, chosen for its smaller memory footprint. The map base layer `world.pmtiles` is derived at zoom 5 from the locked planet archive.
+- Preserve the cached Kolibri database, the Protomaps and openFDA catalog snapshots, and the signed Ubuntu checksum list at their locked paths under `/mnt/c/Users/Joe/NOMAD/cache`. In Python, `builder/upstream.py`'s `iter_artifacts(lock)` expands the compact Kolibri inventory into individual file records. The openFDA partition URLs are mutable and the lock records their ETags and modification dates for edition checks.
+
+| Allocation | Physical volume | Planning bytes |
+|---|---|---:|
+| Download cache | C: | 450,462,667,162 |
+| Temporary build workspace | C: through the Ubuntu WSL virtual disk | 8,589,934,592 |
+| Final image and estimated external-drive capacity | C: | 460,545,662,330 |
+| VM disk | C: through the Ubuntu WSL virtual disk | 527,524,223,959 |
+| Concurrent host allocation | C: | 1,447,122,488,043 |
+| Peak installed target, compared separately with a nominal 1 TB disk | Laptop internal drive | 518,934,289,367 |
+
+C: had 3,374,691,143,680 bytes free and the WSL filesystem had 1,012,648,304,640 bytes free when the report was written. The cache includes 435,298,375,465 bytes with known sizes. The report lists image export sizes as unknown and uses planning allowances for exports, installed files, indexing, staging and filesystem overhead. The peak target estimate fits a nominal 1 TB drive. The following tasks will measure the actual requirements.
