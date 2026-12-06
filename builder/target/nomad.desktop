@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NOMAD Command Center
+Comment=Open Command Center on this computer
+Exec=xdg-open http://localhost:8080/
+Icon=web-browser
+Terminal=false
+Categories=Network;

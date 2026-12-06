@@ -114,7 +114,7 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 |---|---|---|
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
 | 2 | Complete, 2026-12-05 | Verified 77,446 unique files totaling 440,349,624,105 bytes. The cache and reports are ready for Task 3. |
-| 3 | Pending | Provision the offline target from the verified cache. |
+| 3 | Complete, 2026-12-05 | Verified offline activation, the full FDA import and the six Comprehensive tiers. Stage the payload and provisioner in Task 4. |
 | 4 | Pending | Assemble the bootable installer image. |
 | 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
 
@@ -177,3 +177,64 @@ LD_LIBRARY_PATH="$toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRA
 | Drug data | 1,879,608,616 |
 | Platform dependencies | 11,610,068,636 |
 | Total | 440,349,624,105 |
+
+### Task 3 handoff
+
+The installer’s late hook runs the following command in the live Ubuntu shell as root, after Ubuntu has created the target user. Mount the image data partition at `/media/nomad` and pass the mounted Ubuntu root as `/target`. Put the complete cache under `payload/`, the lock and verified cache manifest at the partition root, the provisioner under `builder/`, and the derived zoom-5 PMTiles archive under `derived/`.
+
+```bash
+python3 /media/nomad/builder/provision.py stage \
+  --lock /media/nomad/nomad.lock.json \
+  --payload /media/nomad/payload \
+  --manifest /media/nomad/cache-manifest.json \
+  --world /media/nomad/derived/world.pmtiles \
+  --target /target
+```
+
+Wait for the staging command to return exit 0 before allowing installer removal. It verifies each copied file against the cache manifest, writes the ZIMs, planet, Kolibri resources and Ollama blobs directly to their final locations, and enables `nomad-provision.service` in the target. The Docker image archive, local packages, map assets, channel database, collection catalogs and FDA partitions are also on the internal disk by then. The first boot therefore uses only the internal drive. Ubuntu can reach the desktop while provisioning runs. The desktop launcher opens `http://localhost:8080/`. For a second device on the same private Wi-Fi, read the Wi-Fi IPv4 address in Ubuntu’s connection details or with `ip -4 -br address`, then open `http://<address>:8080/`. Command Center’s links use the browser’s hostname.
+
+On the installed Ubuntu system, use these commands to read progress, retrieve the generated Kolibri `admin` password, or retry after correcting a failure. Keep the target’s `/opt/project-nomad` directory between attempts.
+
+```bash
+sudo cat /opt/project-nomad/offline/status
+sudo journalctl -b -u nomad-provision.service
+sudo cat /opt/project-nomad/offline/kolibri-admin-password
+sudo systemctl restart nomad-provision.service
+```
+
+The service derives the local app configuration from the locked release, runs the pinned Kolibri disk channel import and native availability scan, starts the apps with loaded local image names, and streams each FDA ZIP through NOMAD’s existing importer. It retains installation-specific secrets and records completed imports on the target. It marks the installation `complete` after the services are reachable, Command Center lists the locked default chat model, Ollama’s manifest digests match, and local drug search succeeds. Successful provisioning frees the temporary image and FDA archives.
+
+The following Ubuntu WSL command validates the payload handoff without copying or starting services. The PMTiles 1.30.2 binary in the pinned Command Center image produced `world.pmtiles` from the locked `maps/pmtiles/20261205.pmtiles` with `pmtiles extract <planet> <world> --maxzoom=5`. The world archive is 15,059,871 bytes and its SHA-256 is `8b960261bd3e7ad0bbc0fce52ca6b9966e43d9dc24ba38090a777c3b36a46bbd`.
+
+```bash
+python3 builder/provision.py check \
+  --payload /mnt/c/Users/Joe/NOMAD/cache \
+  --manifest /mnt/c/Users/Joe/NOMAD/output/cache-manifest.json \
+  --world /home/joe-wsl/nomad-build/task3/world.pmtiles
+```
+
+| Internal-drive allocation | Bytes |
+|---|---:|
+| Cache inputs staged by the installer | 433,855,628,608 |
+| Derived world basemap | 15,059,871 |
+| Loaded and expanded containers, planning allowance | 15,164,291,697 |
+| FDA database and indexing beyond the staged ZIPs, planning allowance | 16,911,055,008 |
+| Ubuntu, filesystem and free-space margin, planning allowance | 42,949,672,960 |
+| Peak internal-drive planning requirement | 508,895,708,144 |
+| Planning headroom on a nominal 1 TB internal drive | 491,104,291,856 |
+
+Task 4 uses the peak planning requirement for the installer’s disk-capacity check. Task 5 measures peak and final internal-disk use in the offline Ubuntu installation.
+
+The Ubuntu WSL preflight reconciled all 77,446 cache files and 12 image manifests. A disposable target copy verified and staged all 77,315 channel resources at their final paths. The offline Docker check mounted that course store and the remaining verified archives at the normal target paths. The test used the matching Docker packages already installed in WSL and a separate daemon in a network namespace with no default route. Ubuntu package installation, first boot from the internal disk and desktop checks remain part of the Task 5 VM install.
+
+The runtime check matched the 12 loaded image digests and the four Ollama manifest digests, and Command Center listed `llama3.2:1b-text-q2_K` first. Its `/api/ollama/installed-models?include_embeddings=true` endpoint exposes all four tags. Kiwix published all 61 archives, with the locked illustrated English Wikipedia edition selected in Command Center. Kolibri reported version 5 and all 77,315 resources available. The map style advertised both PMTiles files using the caller’s LAN address, and Command Center served HTTP ranges for both archives. The Knowledge Base route, Qdrant, CyberChef and FlatNotes responded offline.
+
+The isolated runtime was started from Ubuntu WSL with the command below. Its log is `/home/joe-wsl/nomad-build/task3-runtime-complete.log`, and the separate channel scan log is `/home/joe-wsl/nomad-build/task3/kolibri-scan.log`.
+
+```bash
+/mnt/c/Windows/System32/wsl.exe --distribution Ubuntu --user root --exec \
+  /usr/bin/unshare --mount --net --pid --fork --mount-proc \
+  /bin/bash /tmp/nomad-task3-runtime.sh smoke
+```
+
+At 18:16 CST the provisioner exited 0 and recorded `complete`. All 14 FDA ZIPs were ingested, covering 265,420 labels with zero skipped records. The offline API returned an ibuprofen search result and reported Comprehensive for all six curated categories. The disposable MySQL instance used a temporary 512 MiB buffer pool after indexing slowed. The retained status, target inventory and catalog/search check are in `/home/joe-wsl/nomad-build/task3/`. The disposable storage test is separate from the full installer and internal-disk boot in Task 5.

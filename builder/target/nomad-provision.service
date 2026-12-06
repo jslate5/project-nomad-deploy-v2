@@ -1,0 +1,14 @@
+[Unit]
+Description=Provision Project NOMAD from the local installer payload
+After=local-fs.target
+ConditionPathExists=/opt/project-nomad/offline/inventory.json
+ConditionPathExists=!/opt/project-nomad/offline/complete
+
+[Service]
+Type=exec
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/python3 /opt/project-nomad/offline/runtime/provision.py activate
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
