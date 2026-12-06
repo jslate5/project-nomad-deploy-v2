@@ -115,7 +115,7 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
 | 2 | Complete, 2026-12-05 | Verified 77,446 unique files totaling 440,349,624,105 bytes. The cache and reports are ready for Task 3. |
 | 3 | Complete, 2026-12-05 | Verified offline activation, the full FDA import and the six Comprehensive tiers. Stage the payload and provisioner in Task 4. |
-| 4 | In progress, 2026-12-05 | Verified the GPT and EFI loader. Copying all 77,446 cache files into the image in the configured Windows output directory. The Ubuntu WSL build log is `/home/joe-wsl/nomad-build/task4-build.log`. |
+| 4 | Complete, 2026-12-05 | Published `C:\Users\Joe\NOMAD\output\nomad-installer.img` and its SHA-256. The exact image booted offline in OVMF. |
 | 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
 
 ### Task 1 handoff
@@ -259,4 +259,18 @@ Subiquity installs the standard Ubuntu Desktop source on the media and calls the
 
 The Task 4 QEMU/OVMF boot smoke check used removable USB media and `-nic none`. It booted the pinned Ubuntu 26.04.1 Desktop kernel, let casper verify the ISO, and loaded the installer configuration into Subiquity. The separate boot-test media contains the same boot configuration and locked ISO. With a 68,719,476,736-byte disposable target, the installer excluded its USB disk and stopped before partitioning. With a 1,000,000,000,000-byte disposable target, it required the exact `ERASE` confirmation and cancelled when given a different answer. Both target fixtures still had zero allocated blocks. A cold boot with the final console configuration visibly listed the eligible disk’s model, serial, path and decimal 1 TB capacity. The screens are recorded in `/home/joe-wsl/nomad-build/task4-smoke/` and `/home/joe-wsl/nomad-build/task4-console-smoke/`. The full offline installation and internal-disk boot remain Task 5.
 
-The active build can be checked in the Ubuntu WSL shell with `systemctl status nomad-task4-build.service` and `tail -f /home/joe-wsl/nomad-build/task4-build.log`. If the service stops before completion, rerun `./nomad build --workspace /home/joe-wsl/nomad-build` from the repository. Preserve the cache and the matching `nomad-installer.img.partial` and `nomad-installer.img.partial.json` files in the configured output directory. The partial image is checked against the cache manifest on continuation.
+For an interrupted rebuild, check `systemctl status nomad-task4-build.service` and `/home/joe-wsl/nomad-build/task4-build.log` in Ubuntu WSL. Rerun `./nomad build --workspace /home/joe-wsl/nomad-build` from the repository when the old process has stopped. Preserve the cache and the matching `nomad-installer.img.partial` and `nomad-installer.img.partial.json` files in the configured output directory. The partial image is checked against the cache manifest on continuation.
+
+At 21:17 CST the Ubuntu WSL build exited 0 and published `C:\Users\Joe\NOMAD\output\nomad-installer.img` and `nomad-installer.img.sha256`. The SHA-256 is `a2d2078f53959d6a8c76fb05ca4c9eccb984e202a713f21a055b07f5b28a90c0`. The `nomad-installer.image.json` receipt and updated `capacity.json` are in the same directory. The build log is `/home/joe-wsl/nomad-build/task4-build.log`.
+
+| Task 4 result | Exact bytes |
+|---|---:|
+| Complete raw image and minimum external drive | 450,367,586,304 |
+| Verified cache payload in the image | 440,349,624,105 |
+| Largest file, `/payload/maps/pmtiles/20261205.pmtiles` | 140,205,775,731 |
+| Peak internal target planning requirement | 508,895,708,144 |
+| Planning headroom on a nominal 1 TB internal drive | 491,104,291,856 |
+
+The assembled payload reconciled all 77,446 cache files, 12 pinned container images, all four Ollama tags and their blob references, and all 77,315 Kolibri resources. Ubuntu WSL `sfdisk --verify /mnt/c/Users/Joe/NOMAD/output/nomad-installer.img` reported no errors. The EFI partition contains the x86-64 loader at `/EFI/BOOT/BOOTX64.EFI`. The internal-drive result is a planning requirement. Task 5 measures peak and final use in the full offline install.
+
+The final-image smoke check ran in Ubuntu WSL as root using `systemd-run --unit=nomad-task4-final-boot /bin/bash /home/joe-wsl/nomad-build/task4-final-boot/run.sh`. OVMF booted the published image as removable USB media with Secure Boot off, no VM NIC and a temporary write overlay. The installer excluded the USB disk and displayed the 508,895,708,144-byte minimum before rejecting the 68,719,476,736-byte disposable target. The target had zero allocated blocks after the VM stopped. The `serial.log` and `capacity-refusal.png` are in `/home/joe-wsl/nomad-build/task4-final-boot/`. Task 5 uses the published image and its hash for the full offline installation.
