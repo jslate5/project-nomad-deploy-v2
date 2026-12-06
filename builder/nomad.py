@@ -162,10 +162,9 @@ def main():
     parser.add_argument("--workspace", type=Path, default=Path.home() / "nomad-build")
     parser.add_argument("--wsl-volume", type=Path, default=Path("/mnt/c"))
     parser.add_argument("--iso", type=Path, help="local Ubuntu 26.04.1 Desktop amd64 ISO")
+    parser.add_argument("--verify-phase", choices=("install", "boot"), default="install",
+                        help="start the offline installer or boot its internal disk")
     args = parser.parse_args()
-    if args.action == "verify":
-        print(f"{args.action} is scheduled for a later task", file=sys.stderr)
-        return 2
 
     for key in ("cache", "output", "workspace", "wsl_volume"):
         setattr(args, key, getattr(args, key).expanduser().resolve())
@@ -173,15 +172,21 @@ def main():
         parser.error("--workspace must be on the Linux filesystem")
     iso = args.iso or args.cache / "ubuntu" / upstream.ISO
     try:
-        if args.action == "build" and os.geteuid():
+        if args.action in ("build", "verify") and os.geteuid():
             # Resolve storage as the invoking user before sudo changes HOME.
-            os.execvp("sudo", ["sudo", "--", str(ROOT / "nomad"), "build",
+            os.execvp("sudo", ["sudo", "--", str(ROOT / "nomad"), args.action,
                                "--cache", str(args.cache), "--output", str(args.output),
-                               "--workspace", str(args.workspace), "--wsl-volume", str(args.wsl_volume)])
+                               "--workspace", str(args.workspace), "--wsl-volume", str(args.wsl_volume),
+                               "--verify-phase", args.verify_phase])
         args.workspace.mkdir(parents=True, exist_ok=True)
         args.output.mkdir(parents=True, exist_ok=True)
         print(f"Cache directory {args.cache}", flush=True)
         print(f"Output directory {args.output}", flush=True)
+        if args.action == "verify":
+            from verify import verify
+
+            verify(args, LOCK)
+            return 0
         if args.action == "build":
             from build import build
 

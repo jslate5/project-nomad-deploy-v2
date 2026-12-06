@@ -359,6 +359,9 @@ def prepare_compose(inventory):
         [*COMPOSE[:-1], "-", "config", "--no-interpolate", "--format", "json"],
         input=config, text=True,
     ))
+    # Initial migrations and archive reconciliation can outlast the upstream
+    # health check's retry window on the installed system.
+    services["services"]["admin"]["healthcheck"]["start_period"] = "10m"
     services["services"]["admin"]["environment"] += [
         f"NOMAD_CPU_DEFAULT={inventory['cpu_default']}",
         "NODE_OPTIONS=--import=/app/nomad-offline-preload.mjs",
@@ -433,8 +436,10 @@ def check_services(inventory):
 
 def activate(inventory):
     print("Installing Docker packages offline", flush=True)
-    run("apt-get", "-o", "APT::Install-Recommends=false", "-o", "DPkg::Lock::Timeout=120",
-        "--no-download", "-y", "install",
+    # APT's acquire step resolves local .deb paths. Give it no repositories so
+    # that step can use the staged packages without attempting network access.
+    run("apt-get", "-o", "Dir::Etc::sourcelist=/dev/null", "-o", "Dir::Etc::sourceparts=-",
+        "-o", "APT::Install-Recommends=false", "-o", "DPkg::Lock::Timeout=120", "-y", "install",
         *sorted((STATE / "debs").glob("*.deb")))
     run("systemctl", "enable", "--now", "docker.service")
     loaded = STATE / "images-loaded"
@@ -480,7 +485,7 @@ def activate(inventory):
     check_world(world, planet)
 
     prepare_compose(inventory)
-    run(*COMPOSE, "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "600")
+    run(*COMPOSE, "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "900")
     prepare_kolibri(inventory)
     run(*COMPOSE, "exec", "-T", "admin", "node", "nomad-offline-activate.mjs")
     check_services(inventory)

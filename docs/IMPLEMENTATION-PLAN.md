@@ -115,8 +115,8 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
 | 2 | Complete, 2026-12-05 | Verified 77,446 unique files totaling 440,349,624,105 bytes. The cache and reports are ready for Task 3. |
 | 3 | Complete, 2026-12-05 | Verified offline activation, the full FDA import and the six Comprehensive tiers. Stage the payload and provisioner in Task 4. |
-| 4 | Complete, 2026-12-05 | Published `C:\Users\Joe\NOMAD\output\nomad-installer.img` and its SHA-256. The exact image booted offline in OVMF. |
-| 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
+| 4 | Complete, 2026-12-05 | Published the initial image and verified its offline OVMF boot. Use the corrected Task 5 image and checksum. |
+| 5 | Complete, 2026-12-06 | Verified the media-free UEFI installation and published the corrected Windows image, verification report and operator README. Physical laptop boot and Wi-Fi remain for hardware acceptance. |
 
 ### Task 1 handoff
 
@@ -274,3 +274,61 @@ At 21:17 CST the Ubuntu WSL build exited 0 and published `C:\Users\Joe\NOMAD\out
 The assembled payload reconciled all 77,446 cache files, 12 pinned container images, all four Ollama tags and their blob references, and all 77,315 Kolibri resources. Ubuntu WSL `sfdisk --verify /mnt/c/Users/Joe/NOMAD/output/nomad-installer.img` reported no errors. The EFI partition contains the x86-64 loader at `/EFI/BOOT/BOOTX64.EFI`. The internal-drive result is a planning requirement. Task 5 measures peak and final use in the full offline install.
 
 The final-image smoke check ran in Ubuntu WSL as root using `systemd-run --unit=nomad-task4-final-boot /bin/bash /home/joe-wsl/nomad-build/task4-final-boot/run.sh`. OVMF booted the published image as removable USB media with Secure Boot off, no VM NIC and a temporary write overlay. The installer excluded the USB disk and displayed the 508,895,708,144-byte minimum before rejecting the 68,719,476,736-byte disposable target. The target had zero allocated blocks after the VM stopped. The `serial.log` and `capacity-refusal.png` are in `/home/joe-wsl/nomad-build/task4-final-boot/`. Task 5 uses the published image and its hash for the full offline installation.
+
+### Task 5 handoff
+
+The run started in an Ubuntu WSL root shell. The first launch began hashing the published image and had created no target. It was restarted with the installer and hash check running concurrently.
+
+```bash
+cd /home/joe-wsl/Repositories/project-nomad-deploy-v2
+systemd-run --unit=nomad-task5-install --property=WorkingDirectory="$PWD" \
+  --property=StandardOutput=append:/home/joe-wsl/nomad-build/task5-install.log \
+  --property=StandardError=inherit ./nomad verify --workspace /home/joe-wsl/nomad-build
+systemctl restart nomad-task5-install.service
+```
+
+The source is `C:\Users\Joe\NOMAD\output\nomad-installer.img`, 450,367,586,304 bytes. Its Task 4 SHA-256 is `a2d2078f53959d6a8c76fb05ca4c9eccb984e202a713f21a055b07f5b28a90c0`. The verify run protects the image with a temporary QEMU write overlay. The target is the sparse file `/home/joe-wsl/nomad-build/verify/target.raw`, presented to the guest as a 1,000,000,000,000-byte virtio disk. OVMF booted the published removable USB image and the installer excluded `/dev/sda` and presented the disposable target as `/dev/vda` with serial `NOMAD-VM-TARGET`. The verifier entered the exact `ERASE /dev/vda` phrase and supplied a disposable login. The host observed target writes after confirmation.
+
+The Ubuntu WSL QEMU packages already present were joined by `dnsmasq-base` and `tigervnc-viewer`. The test network is a dedicated namespace with a single TAP at `192.168.247.1/24` and lease `192.168.247.2`. The namespace had only connected IPv4 and IPv6 routes. It had no gateway or WAN interface. QEMU uses OVMF with Secure Boot off. The WSL root shell confirmed KVM initialization.
+
+Monitor the run from Ubuntu WSL. Retain the workspace and the running service during hashing and staging.
+
+```bash
+sudo systemctl status nomad-task5-install.service --no-pager
+tail -f /home/joe-wsl/nomad-build/task5-install.log
+tail /home/joe-wsl/nomad-build/verify/host-disk-bytes.tsv
+sudo -E vncviewer /home/joe-wsl/nomad-build/verify/display.sock
+```
+
+After the installer powers off and the hash check exits successfully, use the internal disk only. The second VM phase uses the same target and UEFI variables. It omits the installer image and USB disk.
+
+```bash
+./nomad verify --workspace /home/joe-wsl/nomad-build --verify-phase boot
+```
+
+Run the second browser inside the active QEMU network namespace. Obtain the PID from `/home/joe-wsl/nomad-build/verify/qemu.pid` using `sudo cat`, enter that PID's network namespace with `sudo nsenter --target <pid> --net --`, and open `http://192.168.247.2:8080/` using a Linux browser. Before first-boot provisioning ends, copy `builder/verify_guest.py` to the guest and run it as root with `--watch-disk` to sample internal filesystem usage. After provisioning and the extra media-free reboot, run it as root without arguments for the local API and inventory checks. The browser checks cover the rendered Earth article and lead image, a course lesson, a city-scale map and the content link from the second device.
+
+The installer shut down at 00:02 CST on December 6. The independently recalculated SHA-256 matched the Task 4 receipt. The read-only staging check measured 441,453,195,264 bytes used on the root filesystem and 6,606,848 on EFI, for 441,459,802,112 bytes total. OVMF then loaded `EFI/ubuntu/shimx64.efi` from the confirmed internal disk with the installer absent. The startup and DHCP logs are under `/home/joe-wsl/nomad-build/verify/`.
+
+APT's `--no-download` mode rejected the basename of a local Docker package after successfully resolving the dependency set. The first boot reported `apt-get` status 100. The provisioner now disables APT repositories for the package transaction and permits APT to acquire the staged local files. On the same internal-only VM, the corrected provisioner installed the four locked Docker packages and loaded all 12 container images. The VM continued from its verified staged payload. Retain the test disk, `task5-boot.log`, and `verify/boot-serial.log` during recovery.
+
+Windows PowerShell 5.1.26100.9818 reran `Install-Nomad.ps1` with the saved cache, output and distro values. `Get-Command nomad.ps1` recognized both `install` and `boot` for `-VerifyPhase`.
+
+Command Center's initial migrations and reconciliation took longer than the release's 90-second health-check retry window. The container later became healthy. The provisioner now gives the first startup a 10-minute health-check grace period and waits up to 15 minutes for Compose. The resumed media-free VM provisioned successfully. The VM temporarily used a 512 MiB MySQL buffer pool during import. The 14 locked FDA archives contributed 265,420 labels with zero skipped records. The pool reverted to the release setting on reboot.
+
+Provisioning reached `complete` at 08:22 CST. The VM rebooted once more from the internal disk without the installer. Root plus EFI filesystem use peaked at a sampled 461,370,339,328 bytes during provisioning and was 454,336,831,488 bytes at completion before reboot. The installer continues to enforce the 508,895,708,144-byte planning requirement.
+
+The Ubuntu Firefox desktop and a separate Chrome instance in the isolated WSL network opened Command Center after that reboot. Firefox displayed the illustrated English Wikipedia Earth article and its Apollo 17 lead image. Chrome followed the Information Library tile by guest IP, showed Earth and its local image, rendered Chicago at zoom 13, played the Khan Academy lesson “Intro to addition,” and opened CyberChef and FlatNotes. Browser captures are in `/home/joe-wsl/nomad-build/verify/browser-final/`. The isolated browser log is `/home/joe-wsl/nomad-build/task5-lan-final.log`.
+
+Windows PowerShell copied the Task 4 disk image to `nomad-installer.img.repair.partial`. Ubuntu WSL used the existing build partition helper to replace `/builder/provision.py` on that copy and reconcile all 77,446 payload paths and sizes with the original verified manifest. The resulting provisioner SHA-256 is `d38a581ad835cee48e21f36ae6faa911c68f273b9d699f985a0064c0cb86b2fb`. OVMF booted the corrected image offline and read the same provisioner hash from live media. The test excluded the removable disk and rejected its undersized target, which still had zero allocated blocks. Logs and the capacity-refusal screen are in `/home/joe-wsl/nomad-build/verify/repaired-smoke/`. The full payload was staged once. The affected provisioning phase was rerun using the corrected script on that same VM.
+
+From the installed Ubuntu guest after the reboot, the following command exercised the runtime and reconciled it with the image's staged lock. The helper was transferred over the private VM network. Its result is captured in `verify/boot-serial.log`.
+
+```bash
+wget -qO /var/tmp/nomad-verify-guest.py http://192.168.247.1:8765/verify_guest.py
+sudo python3 /var/tmp/nomad-verify-guest.py
+```
+
+The guest confirmed 12 pinned image digests, 61 Kiwix archives, six Comprehensive tiers, and 77,315 available Khan Academy resources for channel version 5. Ollama had four expected tags, four installed and zero missing. All four manifest digests matched and Command Center advertised Ollama's local inventory. The default `llama3.2:1b-text-q2_K` streamed on CPU only. Its output did not follow the arithmetic prompt. Knowledge Base indexed a one-line file using `nomic-embed-text:v1.5` and Qdrant returned one stored vector. The local FDA search returned a result. After the final reboot and content checks, internal filesystem use was 454,421,266,432 bytes. The sparse VM disk occupied 478,388,846,592 on the WSL filesystem backed by C:. The VM shut down normally and its disk was retained.
+
+Windows PowerShell computed the image digest with `Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\Users\Joe\NOMAD\output\nomad-installer.img.repair.partial'`. The foreground session timed out, so the same command finished in a detached PowerShell process at 09:10 CST. In Ubuntu WSL, the verified copy replaced `C:\Users\Joe\NOMAD\output\nomad-installer.img`. The published file is 450,367,586,304 bytes and its SHA-256 is `31c31110f6877c261997ff650ecf4c881927250f26525820541caddad54f34ed`. The updated `nomad-installer.img.sha256`, `nomad-installer.image.json`, `nomad-installer.verify.json`, and `capacity.json` are beside it. The [operator README](../README.md) covers Rufus, internal-disk confirmation and private Wi-Fi. Test the physical laptop and its actual Wi-Fi adapter when the hardware arrives.
