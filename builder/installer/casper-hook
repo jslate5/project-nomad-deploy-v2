@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    prereqs) exit 0 ;;
+esac
+
+. /scripts/functions
+mkdir -p /root/media/nomad
+mount -o bind /isodevice /root/media/nomad || panic "Cannot expose the NOMAD installer payload"
+cp /nomad-autoinstall.json /root/autoinstall.yaml
+cp /nomad-install.py /root/nomad-install.py

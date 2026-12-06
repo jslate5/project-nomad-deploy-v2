@@ -115,7 +115,7 @@ Use the same checkout and persistent cache for all five tasks in order. Start wi
 | 1 | Complete, 2026-12-05 | Installed current-user command. Wrote `nomad.lock.json` and `C:\Users\Joe\NOMAD\output\capacity.json`. |
 | 2 | Complete, 2026-12-05 | Verified 77,446 unique files totaling 440,349,624,105 bytes. The cache and reports are ready for Task 3. |
 | 3 | Complete, 2026-12-05 | Verified offline activation, the full FDA import and the six Comprehensive tiers. Stage the payload and provisioner in Task 4. |
-| 4 | Pending | Assemble the bootable installer image. |
+| 4 | In progress, 2026-12-05 | Verified the GPT and EFI loader. Copying all 77,446 cache files into the image in the configured Windows output directory. The Ubuntu WSL build log is `/home/joe-wsl/nomad-build/task4-build.log`. |
 | 5 | Pending | Install the image in the offline UEFI VM and write the operator README. |
 
 ### Task 1 handoff
@@ -238,3 +238,25 @@ The isolated runtime was started from Ubuntu WSL with the command below. Its log
 ```
 
 At 18:16 CST the provisioner exited 0 and recorded `complete`. All 14 FDA ZIPs were ingested, covering 265,420 labels with zero skipped records. The offline API returned an ibuprofen search result and reported Comprehensive for all six curated categories. The disposable MySQL instance used a temporary 512 MiB buffer pool after indexing slowed. The retained status, target inventory and catalog/search check are in `/home/joe-wsl/nomad-build/task3/`. The disposable storage test is separate from the full installer and internal-disk boot in Task 5.
+
+### Task 4 handoff
+
+The Ubuntu WSL builder requires `grub-efi-amd64-bin`, `grub-common`, `dosfstools`, `e2fsprogs`, `fdisk`, `util-linux`, `xorriso`, `cpio` and `initramfs-tools-core`. Run `./nomad build` from the repository or `nomad.ps1 build` in Windows PowerShell with the installed launcher. The builder requests WSL sudo for its image-file loop mounts and preserves the cache, output and workspace paths of the invoking user. Pass `--cache`, `--output` and `--workspace` to override the Linux locations. The Windows launcher uses the saved storage configuration or its `-Cache` and `-Output` overrides.
+
+This run was started in an Ubuntu WSL root shell with the following command.
+
+```bash
+cd /home/joe-wsl/Repositories/project-nomad-deploy-v2
+systemd-run --unit=nomad-task4-build --property=WorkingDirectory="$PWD" \
+  --property=StandardOutput=append:/home/joe-wsl/nomad-build/task4-build.log \
+  --property=StandardError=inherit /usr/bin/unshare --mount --propagation private \
+  ./nomad build --workspace /home/joe-wsl/nomad-build
+```
+
+The raw GPT image uses 512-byte logical sectors, a 128 MiB FAT32 EFI System Partition and one ext4 payload partition. Boot with Secure Boot disabled. GRUB loads Ubuntu's stock `/casper/vmlinuz` and `/casper/initrd` from the locked Desktop ISO and supplies a small extra initramfs archive to expose the offline installer configuration. The installer console shows each eligible disk's device path, model and byte capacity. Enter the intended internal disk path and type the displayed `ERASE /dev/…` confirmation. Then choose a local Ubuntu login. The installer leaves disk erasure gated on the typed confirmation and stops if every eligible disk is below the peak planning requirement.
+
+Subiquity installs the standard Ubuntu Desktop source on the media and calls the Task 3 provisioner in its late hook. It checks that Ubuntu's root and EFI partitions are on the confirmed internal disk. Leave the installer attached through staging and shutdown. Once the machine is off, detach the installer, then boot the internal disk. Follow `nomad-provision.service` on first boot as in the Task 3 handoff.
+
+The Task 4 QEMU/OVMF boot smoke check used removable USB media and `-nic none`. It booted the pinned Ubuntu 26.04.1 Desktop kernel, let casper verify the ISO, and loaded the installer configuration into Subiquity. The separate boot-test media contains the same boot configuration and locked ISO. With a 68,719,476,736-byte disposable target, the installer excluded its USB disk and stopped before partitioning. With a 1,000,000,000,000-byte disposable target, it required the exact `ERASE` confirmation and cancelled when given a different answer. Both target fixtures still had zero allocated blocks. A cold boot with the final console configuration visibly listed the eligible disk’s model, serial, path and decimal 1 TB capacity. The screens are recorded in `/home/joe-wsl/nomad-build/task4-smoke/` and `/home/joe-wsl/nomad-build/task4-console-smoke/`. The full offline installation and internal-disk boot remain Task 5.
+
+The active build can be checked in the Ubuntu WSL shell with `systemctl status nomad-task4-build.service` and `tail -f /home/joe-wsl/nomad-build/task4-build.log`. If the service stops before completion, rerun `./nomad build --workspace /home/joe-wsl/nomad-build` from the repository. Preserve the cache and the matching `nomad-installer.img.partial` and `nomad-installer.img.partial.json` files in the configured output directory. The partial image is checked against the cache manifest on continuation.

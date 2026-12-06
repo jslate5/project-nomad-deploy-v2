@@ -4,9 +4,11 @@ import argparse
 import fcntl
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -161,7 +163,7 @@ def main():
     parser.add_argument("--wsl-volume", type=Path, default=Path("/mnt/c"))
     parser.add_argument("--iso", type=Path, help="local Ubuntu 26.04.1 Desktop amd64 ISO")
     args = parser.parse_args()
-    if args.action in ("build", "verify"):
+    if args.action == "verify":
         print(f"{args.action} is scheduled for a later task", file=sys.stderr)
         return 2
 
@@ -171,10 +173,20 @@ def main():
         parser.error("--workspace must be on the Linux filesystem")
     iso = args.iso or args.cache / "ubuntu" / upstream.ISO
     try:
+        if args.action == "build" and os.geteuid():
+            # Resolve storage as the invoking user before sudo changes HOME.
+            os.execvp("sudo", ["sudo", "--", str(ROOT / "nomad"), "build",
+                               "--cache", str(args.cache), "--output", str(args.output),
+                               "--workspace", str(args.workspace), "--wsl-volume", str(args.wsl_volume)])
         args.workspace.mkdir(parents=True, exist_ok=True)
         args.output.mkdir(parents=True, exist_ok=True)
         print(f"Cache directory {args.cache}", flush=True)
         print(f"Output directory {args.output}", flush=True)
+        if args.action == "build":
+            from build import build
+
+            build(args, LOCK)
+            return 0
         if args.action == "fetch":
             from fetch import fetch
 
@@ -213,7 +225,7 @@ def main():
             for blocker in lock["blockers"]:
                 print(f"{blocker['id']}: {blocker['error']}", file=sys.stderr)
             return 0 if lock["ready"] else 1
-    except (ImportError, OSError, ValueError) as error:
+    except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"{args.action}: {error}", file=sys.stderr)
         return 1
 

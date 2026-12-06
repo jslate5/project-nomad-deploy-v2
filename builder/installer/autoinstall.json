@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "refresh-installer": {
+    "update": false
+  },
+  "source": {
+    "id": "ubuntu-desktop",
+    "search_drivers": false
+  },
+  "drivers": {
+    "install": false
+  },
+  "codecs": {
+    "install": false
+  },
+  "apt": {
+    "mirror-selection": {
+      "primary": [
+        {
+          "uri": "http://127.0.0.1:9/ubuntu"
+        }
+      ]
+    },
+    "fallback": "offline-install",
+    "geoip": false
+  },
+  "early-commands": [
+    "rm -f /run/nomad-target-confirmed && /usr/bin/openvt -c 9 -f -w -- /usr/bin/python3 /nomad-install.py configure && test -s /run/nomad-target-confirmed"
+  ],
+  "late-commands": [
+    "/usr/bin/openvt -c 9 -f -w -- /usr/bin/python3 /nomad-install.py stage && test -s /run/nomad-payload-staged"
+  ],
+  "shutdown": "poweroff",
+  "error-commands": [
+    "/usr/bin/openvt -c 9 -f -w -- /usr/bin/python3 /nomad-install.py failed"
+  ]
+}
