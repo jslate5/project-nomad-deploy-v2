@@ -11,10 +11,11 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 
+import content
 import provision
 import upstream
 from fetch import reconcile
-from nomad import GIB, TARGET_BYTES, capacity, volume, write_json
+from nomad import GIB, capacity, volume, write_json
 
 HERE = Path(__file__).resolve().parent
 INSTALLER = HERE / "installer"
@@ -27,7 +28,7 @@ DATA_TYPE = "0fc63daf-8483-4772-8e79-3d69d8477de4"
 EFI_PATH = Path("EFI/BOOT/BOOTX64.EFI")
 ISO_PATH = "ubuntu/" + upstream.ISO
 RUNTIME_FILES = (
-    "nomad.py", "upstream.py", "provision.py", "target/activate.mjs",
+    "nomad.py", "upstream.py", "provision.py", "content.py", "target/activate.mjs",
     "target/http-preload.mjs", "target/nomad-provision.service", "target/nomad.desktop",
 )
 
@@ -167,7 +168,7 @@ def create_partial(path, size):
         stream.truncate(size)
 
 
-def assemble(args, lock, files, inventory, work, world, lock_path, manifest_path):
+def assemble(args, lock, files, inventory, catalog, work, world, lock_path, manifest_path):
     logical_bytes = sum(record["bytes"] for record in files.values())
     # Allow space for filesystem metadata, partially filled blocks and derived files.
     data_size = ((logical_bytes + logical_bytes // 50 + GIB + MIB - 1) // MIB) * MIB
@@ -216,15 +217,15 @@ def assemble(args, lock, files, inventory, work, world, lock_path, manifest_path
         shutil.copyfile(lock_path, root / "nomad.lock.json")
         shutil.copyfile(manifest_path, root / "cache-manifest.json")
         derived = root / "derived/world.pmtiles"
-        provision.copy_verified(world, derived, {"bytes": world.stat().st_size, "sha256": provision.digest(world)})
-        write_json(root / "installer.json", {"peak_internal_target_planning_bytes": inventory["peak_target_planning_bytes"]})
+        provision.copy_verified(world, derived, {"bytes": world.stat().st_size, "sha256": catalog["world_sha256"]})
+        write_json(root / "content-catalog.json", catalog)
         copies = {name: Path("/") / name for name in files}
         provision.stage_files(SimpleNamespace(payload=args.cache), root / "payload", files, copies)
 
         staged = SimpleNamespace(lock=root / "nomad.lock.json", manifest=root / "cache-manifest.json",
                                  payload=root / "payload", world=derived)
-        assembled_files, _, assembled_inventory = provision.payload(staged)
-        if assembled_files != files or assembled_inventory != inventory:
+        assembled_files, _, assembled_inventory, assembled_catalog = provision.payload(staged)
+        if (assembled_files, assembled_inventory, assembled_catalog) != (files, inventory, catalog):
             raise ValueError("The assembled image inventory differs from the verified input.")
         reconcile(lock, list(upstream.iter_artifacts(lock)), staged.payload)
         if not (root / "boot" / f"{fs_uuid}.iso").samefile(staged.payload / ISO_PATH):
@@ -241,21 +242,18 @@ def assemble(args, lock, files, inventory, work, world, lock_path, manifest_path
         "partition_table": table, "efi_boot_path": "/" + EFI_PATH.as_posix(),
         "secure_boot": "off", "payload_files": len(files), "payload_bytes": logical_bytes,
         "cache_manifest_sha256": inventory["manifest_sha256"], "lock_sha256": inventory["lock_sha256"],
+        "content_catalog_sha256": provision.fingerprint(catalog),
         "models": inventory["models"], "largest_payload_file": {"path": f"/payload/{largest}", **files[largest]},
         "peak_internal_target_planning_bytes": inventory["peak_target_planning_bytes"],
+        "compact_only_peak_planning_bytes": content.space(catalog, {"groups": ["wikipedia"], "wikipedia": "all-mini"}),
     }
     partial.replace(image)
     state_path.unlink()
     provision.atomic_text(image.with_suffix(".img.sha256"), f"{checksum}  {image.name}\n")
     write_json(image.with_suffix(".image.json"), receipt)
-    report = capacity(lock, args, files, cache_complete=True)
+    report = capacity(lock, args, files, cache_complete=True, catalog=catalog)
     report["minimum_external_drive_actual_bytes"] = size
-    report["internal_target"]["peak_planning_bytes"] = inventory["peak_target_planning_bytes"]
-    target_gap = TARGET_BYTES - inventory["peak_target_planning_bytes"]
-    report["internal_target"]["planning_headroom_bytes_against_nominal"] = target_gap
-    report["internal_target"]["comparison"] = (
-        "planning estimate fits 1 TB" if target_gap >= 0 else "planning estimate exceeds 1 TB"
-    )
+    report["internal_target"]["compact_only_peak_planning_bytes"] = receipt["compact_only_peak_planning_bytes"]
     for physical_volume in report["physical_volumes"].values():
         allocation = physical_volume["allocations"].get("final_image")
         if allocation:
@@ -266,9 +264,8 @@ def assemble(args, lock, files, inventory, work, world, lock_path, manifest_path
             )
     write_json(args.output / "capacity.json", report)
     print(f"Built {image}\nSHA-256 {checksum}")
-    print(f"Minimum external-drive capacity {size:,} bytes ({TARGET_BYTES-size:+,} bytes against nominal 1 TB)")
-    print(f"Peak internal target planning requirement {inventory['peak_target_planning_bytes']:,} bytes "
-          f"({target_gap:+,} bytes against nominal 1 TB)")
+    print(f"Minimum external-drive capacity {size:,} bytes")
+    print(f"Default internal target planning requirement {inventory['peak_target_planning_bytes']:,} bytes")
 
 
 def build(args, lock_path):
@@ -287,8 +284,11 @@ def build(args, lock_path):
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with tempfile.TemporaryDirectory(prefix="build-", dir=args.workspace) as directory:
             work = Path(directory)
-            inputs = SimpleNamespace(lock=lock_path, manifest=manifest, payload=args.cache, world=None)
-            files, _, inventory = provision.payload(inputs)
-            inputs.world = derive_world(args, planet, work, files[upstream.IMAGE_ARCHIVE])
-            inventory["peak_target_planning_bytes"] += inputs.world.stat().st_size - 32 * MIB
-            assemble(args, provision.read_json(lock_path), files, inventory, work, inputs.world, lock_path, manifest)
+            lock = provision.read_json(lock_path)
+            if not set(content.EDITIONS).issubset(map(upstream.wikipedia_edition, lock["artifacts"])):
+                raise ValueError("run prepare and fetch to include all three Wikipedia editions")
+            report = provision.read_json(manifest)
+            world = derive_world(args, planet, work, report["files"][upstream.IMAGE_ARCHIVE])
+            inputs = SimpleNamespace(lock=lock_path, manifest=manifest, payload=args.cache, world=world)
+            files, _, inventory, catalog = provision.payload(inputs)
+            assemble(args, lock, files, inventory, catalog, work, world, lock_path, manifest)

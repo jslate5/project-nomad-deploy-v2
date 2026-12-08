@@ -1,5 +1,6 @@
 """Confirm the offline Ubuntu target in the live session and stage NOMAD."""
 
+import curses
 import getpass
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 MEDIA = Path("/media/nomad")
 TARGET = Path("/target")
@@ -38,7 +40,7 @@ def media_disk():
 def internal_disks(boot_disk):
     devices = json.loads(output(
         "lsblk", "--json", "--bytes", "--nodeps",
-        "--output", "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,HOTPLUG,RO",
+        "--output", "PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,HOTPLUG,RO,WWN,MAJ:MIN",
     ))["blockdevices"]
     return {
         disk["path"]: disk for disk in devices
@@ -56,24 +58,95 @@ def prompt(label, pattern):
         print("Enter a valid value.")
 
 
-def confirm_disk(boot_disk, required):
+def choose_disk(boot_disk):
     disks = internal_disks(boot_disk)
     print(f"Installer disk excluded: {boot_disk}")
-    print(f"Minimum internal disk capacity: {required:,} bytes")
+    if not disks:
+        raise ValueError("No eligible internal disks found.")
     for path, disk in disks.items():
-        capacity = disk["size"]
-        reason = " (too small)" if capacity < required else ""
         print(f"  {path}  {disk['model'] or 'Unknown model'}  {disk['serial'] or ''}  "
-              f"{capacity:,} bytes{reason}")
-    if not any(disk["size"] >= required for disk in disks.values()):
-        raise ValueError("No eligible internal disk meets the required capacity.")
-    path = input("Enter the internal disk path to erase, or press Enter to cancel: ").strip()
-    disk = disks.get(path)
-    if not disk or disk["size"] < required:
-        raise ValueError("No eligible disk selected. Installation stopped before partitioning.")
+              f"{disk['size']:,} bytes")
+    while True:
+        path = input("Enter the internal disk path, or press Enter to cancel: ").strip()
+        if not path:
+            raise ValueError("Installation cancelled.")
+        if path in disks:
+            return path, disks[path]
+        print("Enter a listed disk path.")
+
+
+def checklist(screen, content, catalog, disk, selection):
+    groups = list(content.GROUPS)
+    editions = list(content.EDITIONS)
+    enabled = set(selection["groups"])
+    edition = selection["wikipedia"] or "all-maxi"
+    row = 0
+    curses.curs_set(0)
+    while True:
+        selection = {"groups": [group for group in groups if group in enabled],
+                     "wikipedia": edition if "wikipedia" in enabled else None}
+        required = content.space(catalog, selection)
+        remaining = disk["size"] - required
+        screen.erase()
+        height, width = screen.getmaxyx()
+
+        def line(y, message, mode=0):
+            if y < height:
+                screen.addnstr(y, 0, message, width - 1, mode)
+
+        line(0, "Project NOMAD offline installation", curses.A_BOLD)
+        line(2, f"Target  {disk['path']}  {disk['model'] or 'Unknown model'}")
+        for index, group in enumerate(groups):
+            mark = "x" if group in enabled else " "
+            label = content.GROUPS[group]
+            if group == "wikipedia" and group in enabled:
+                label += f"  < {content.EDITIONS[edition]} >"
+            line(4 + index, f"[{mark}] {label}", curses.A_REVERSE if index == row else 0)
+        line(11, f"Detected capacity      {disk['size']:>19,} bytes")
+        line(12, f"Estimated peak space   {required:>19,} bytes")
+        label = "Remaining space" if remaining >= 0 else "Space shortfall"
+        line(13, f"{label:<22} {abs(remaining):>19,} bytes", curses.A_BOLD)
+        line(15, "Up/Down select a row   Space toggle   Left/Right change Wikipedia")
+        line(16, "Enter review and confirm   D change disk   Q cancel")
+        if remaining < 0:
+            line(18, "This selection exceeds capacity. Edit the checklist or choose another disk.")
+        screen.refresh()
+
+        key = screen.getch()
+        if key == curses.KEY_UP:
+            row = (row - 1) % len(groups)
+        elif key == curses.KEY_DOWN:
+            row = (row + 1) % len(groups)
+        elif key == ord(" "):
+            enabled.symmetric_difference_update({groups[row]})
+        elif key in (curses.KEY_LEFT, curses.KEY_RIGHT) and row == 0 and "wikipedia" in enabled:
+            direction = -1 if key == curses.KEY_LEFT else 1
+            edition = editions[(editions.index(edition) + direction) % len(editions)]
+        elif key in (ord("d"), ord("D")):
+            return selection, False
+        elif key in (ord("q"), ord("Q")):
+            raise ValueError("Installation cancelled.")
+        elif key in (10, 13, curses.KEY_ENTER) and remaining >= 0:
+            return selection, True
+
+
+def confirm_selection(boot_disk, catalog, content):
+    selection = content.default_selection()
+    while True:
+        path, disk = choose_disk(boot_disk)
+        selection, ready = curses.wrapper(checklist, content, catalog, disk, selection)
+        if ready:
+            break
+    print(f"\nTarget: {path}  {disk['model'] or 'Unknown model'}  {disk['size']:,} bytes")
+    print("Always installed: Ubuntu, Command Center, CyberChef, and Notes")
+    for group in selection["groups"]:
+        edition = f" ({content.EDITIONS[selection['wikipedia']]})" if group == "wikipedia" else ""
+        print(f"  {content.GROUPS[group]}{edition}")
+    required = content.space(catalog, selection)
+    print(f"Estimated peak: {required:,} bytes. Remaining: {disk['size'] - required:,} bytes.")
     if input(f"Erase all data on {path}? Type ERASE {path} to confirm: ") != f"ERASE {path}":
         raise ValueError("Disk erasure was cancelled.")
-    return path, disk
+    return disk, selection
 
 
 def identity():
@@ -122,8 +195,18 @@ def configure():
         raise ValueError("Boot the installer in UEFI mode.")
     boot_disk = media_disk()
     subprocess.run(["mount", "-o", "remount,bind,ro", str(MEDIA)], check=True)
-    required = json.loads((MEDIA / "installer.json").read_text())["peak_internal_target_planning_bytes"]
-    path, disk = confirm_disk(boot_disk, required)
+    sys.path.insert(0, str(MEDIA / "builder"))
+    import content
+    from provision import fingerprint, payload, read_json
+
+    inputs = SimpleNamespace(lock=MEDIA / "nomad.lock.json", manifest=MEDIA / "cache-manifest.json",
+                             payload=MEDIA / "payload", world=MEDIA / "derived/world.pmtiles")
+    _, _, _, catalog = payload(inputs, verbose=False)
+    if catalog != read_json(MEDIA / "content-catalog.json"):
+        raise ValueError("The content catalog does not match the verified media inventory.")
+    os.environ["TERM"] = "linux"
+    disk, selection = confirm_selection(boot_disk, catalog, content)
+    path = disk["path"]
     login = identity()
     if media_disk() != boot_disk or internal_disks(boot_disk).get(path) != disk:
         raise ValueError("The boot media or selected disk changed during confirmation.")
@@ -134,8 +217,11 @@ def configure():
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
         json.dump(config, stream)
     temporary.replace(CONFIG)
-    CONFIRMED.write_text(path + "\n")
-    print("Ubuntu will install and copy the complete NOMAD payload. Leave the installer attached until shutdown.",
+    CONFIRMED.write_text(json.dumps({
+        "disk": disk, "selection": selection, "manifest_sha256": catalog["manifest_sha256"],
+        "catalog_sha256": fingerprint(catalog),
+    }) + "\n")
+    print("Ubuntu will install and copy the selected NOMAD content. Leave the installer attached until shutdown.",
           flush=True)
 
 
@@ -143,9 +229,10 @@ def stage():
     boot_disk = media_disk()
     efi = output("findmnt", "-n", "-o", "SOURCE", "--mountpoint", str(TARGET / "boot/efi"))
     root = output("findmnt", "-n", "-o", "SOURCE", "--mountpoint", str(TARGET))
-    selected = CONFIRMED.read_text().strip()
-    if selected == boot_disk or any(f"/dev/{output('lsblk', '-dn', '-o', 'PKNAME', part)}" != selected
-                                    for part in (efi, root)):
+    approved = json.loads(CONFIRMED.read_text())["disk"]
+    selected = approved["path"]
+    if (internal_disks(boot_disk).get(selected) != approved
+            or any(f"/dev/{output('lsblk', '-dn', '-o', 'PKNAME', part)}" != selected for part in (efi, root))):
         raise ValueError("Ubuntu root and EFI must be on the confirmed internal disk.")
     efi_dir = TARGET / "boot/efi/EFI/ubuntu"
     if not any((efi_dir / name).is_file() for name in ("shimx64.efi", "grubx64.efi")):
@@ -157,6 +244,7 @@ def stage():
         "--manifest", str(MEDIA / "cache-manifest.json"),
         "--world", str(MEDIA / "derived/world.pmtiles"),
         "--target", str(TARGET),
+        "--approval", str(CONFIRMED),
     ], check=True)
     Path("/run/nomad-payload-staged").write_text("staged\n")
     print("NOMAD payload staged. Remove the installer after shutdown, then boot from the internal disk.",
@@ -172,6 +260,7 @@ def failed():
 if __name__ == "__main__":
     try:
         {"configure": configure, "stage": stage, "failed": failed}[sys.argv[1]]()
-    except (ValueError, OSError, subprocess.CalledProcessError, EOFError, KeyboardInterrupt, StopIteration) as error:
+    except (ValueError, OSError, KeyError, curses.error, subprocess.CalledProcessError,
+            EOFError, KeyboardInterrupt, StopIteration) as error:
         print(f"NOMAD installation stopped: {error or 'input cancelled'}", file=sys.stderr, flush=True)
         sys.exit(1)

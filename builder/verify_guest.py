@@ -51,13 +51,16 @@ def watch_disk():
         time.sleep(10)
 
 
-def check_inventory(inventory):
+def check_images(inventory):
     for image, digest in inventory["images"].items():
         details = json.loads(output("docker", "image", "inspect", "--format", "{{json .}}", image))
         require((details["Os"], details["Architecture"]) == ("linux", "amd64")
                 and any(name.endswith("@" + digest) for name in details.get("RepoDigests") or []),
                 f"installed image differs from the lock: {image}")
 
+
+def check_inventory(inventory):
+    check_images(inventory)
     tags = json.loads(get(11434, "/api/tags"))["models"]
     installed = {model["name"]: model["digest"] for model in tags}
     expected = inventory["models"]
@@ -156,12 +159,56 @@ def chat_reply(model):
     return reply.strip()
 
 
-def check_runtime():
+def check_compact_only(inventory):
+    selection = {"groups": ["wikipedia"], "wikipedia": "all-mini"}
+    approval = json.loads((STATE / "selection.json").read_text())
+    require(inventory["selection"] == approval["selection"] == selection
+            and inventory["manifest_sha256"] == approval["manifest_sha256"]
+            and inventory["peak_target_planning_bytes"] <= approval["disk"]["size"],
+            "the installed inventory does not match the approved Compact selection")
+    check_images(inventory)
+    disks = json.loads(output("lsblk", "-dJ", "-o", "TYPE,SERIAL"))["blockdevices"]
+    require([disk["serial"] for disk in disks if disk["type"] == "disk"] == ["NOMAD-VM-TARGET"],
+            "the Compact verification needs the internal VM disk by itself")
+    wikipedia = api("zim/wikipedia")["currentSelection"]
+    require(wikipedia["optionId"] == "all-mini" and wikipedia["status"] == "installed"
+            and wikipedia["url"] == inventory["wikipedia"]["url"],
+            "Command Center did not register Compact Wikipedia")
+    storage = STATE.parent / "storage"
+    require([path.name for path in (storage / "zim").glob("*.zim")] == [wikipedia["filename"]],
+            "the archived ZIMs differ from the one approved Wikipedia edition")
+    archives = ET.fromstring(get(8090, "/catalog/v2/entries"))
+    require(len(archives.findall("{http://www.w3.org/2005/Atom}entry")) == inventory["zim_count"] == 1,
+            "Kiwix must publish one archive")
+    containers = set(output("docker", "ps", "-a", "--format", "{{.Names}}").splitlines())
+    require({"nomad_kiwix_server", "nomad_cyberchef", "nomad_flatnotes"} <= containers
+            and not {"nomad_kolibri", "nomad_kolibri_2", "nomad_ollama", "nomad_qdrant"} & containers,
+            "dedicated containers differ from the Compact-only inventory")
+    for directory in ("maps", "kolibri-gen2", "ollama", "qdrant", "drug-data"):
+        require(not any(path.is_file() for path in (storage / directory).rglob("*")),
+                f"unexpected omitted dataset in {directory}")
+    require(not (STATE / "map-assets-installed").exists() and not (STATE / "kolibri-imported").exists()
+            and api("drug-reference/status")["rowCount"] == 0,
+            "an omitted dataset was activated")
+    for port in (8100, 8200):
+        get(port, "/")
+    article_path = f"/content/{Path(wikipedia['filename']).stem}/Earth"
+    require(b"Earth" in get(8090, article_path), "Kiwix could not serve the offline Earth article")
+    return {"selection": selection, "wikipedia": wikipedia["filename"], "article_path": article_path,
+            "disk_capacity_bytes": approval["disk"]["size"],
+            "estimated_peak_bytes": inventory["peak_target_planning_bytes"],
+            "omitted_datasets_and_dedicated_containers_absent": True}
+
+
+def check_runtime(compact_only=False):
     require((STATE / "status").read_text().strip() == "complete", "provisioning is not complete")
     require(Path("/sys/firmware/efi").is_dir(), "the guest did not boot in UEFI mode")
     for family in ("-4", "-6"):
         require(not output("ip", family, "route", "show", "default"), "the guest has a default route")
     inventory = json.loads((STATE / "inventory.json").read_text())
+    if compact_only:
+        return {**check_compact_only(inventory), "lock_sha256": inventory["lock_sha256"],
+                "internal_used_bytes": disk_used()}
     results = check_inventory(inventory)
 
     chat = chat_reply(inventory["cpu_default"])
@@ -181,7 +228,9 @@ def check_runtime():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--watch-disk", action="store_true", help="sample guest filesystem use until provisioning ends")
-    if parser.parse_args().watch_disk:
+    parser.add_argument("--compact-only", action="store_true", help="check the Compact-only VM acceptance installation")
+    args = parser.parse_args()
+    if args.watch_disk:
         watch_disk()
     else:
-        print(json.dumps(check_runtime(), indent=2))
+        print(json.dumps(check_runtime(args.compact_only), indent=2))

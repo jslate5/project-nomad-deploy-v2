@@ -19,42 +19,59 @@ async function registerContent(inventory) {
   const { default: InstalledResource } = await import('#models/installed_resource')
   const { CollectionManifestService } = await import('#services/collection_manifest_service')
   const { KiwixLibraryService } = await import('#services/kiwix_library_service')
+  const edition = inventory.selection?.wikipedia ?? (inventory.wikipedia ? 'all-maxi' : null)
   for (const [type, file] of Object.entries({
     zim_categories: 'kiwix-categories.json', maps: 'maps.json', wikipedia: 'wikipedia.json',
   })) {
     const spec = await offline(file)
-    if (type === 'wikipedia') {
-      const option = spec.options.find(({ id }) => id === 'all-maxi')
+    if (type === 'wikipedia' && edition) {
+      const option = spec.options.find(({ id }) => id === edition)
       Object.assign(option, {
         version: inventory.wikipedia.version, url: inventory.wikipedia.url,
         size_mb: Math.ceil(inventory.wikipedia.bytes / 1e6),
       })
+    }
+    if (type === 'zim_categories' && inventory.selection?.groups.includes('library') && !inventory.drug_parts.length) {
+      for (const category of spec.categories) {
+        for (const tier of category.tiers) {
+          tier.resources = tier.resources.filter(({ id }) => id !== 'openfda-drug-labels')
+        }
+      }
     }
     await CollectionManifest.updateOrCreate({ type }, {
       spec_version: spec.spec_version, spec_data: spec, fetched_at: DateTime.now(),
     })
   }
 
-  const filename = basename(inventory.wikipedia.destination)
-  const selection = { option_id: 'all-maxi', url: inventory.wikipedia.url, filename, status: 'installed' }
-  const previous = await WikipediaSelection.query().first()
-  if (previous) await previous.merge(selection).save()
-  else await WikipediaSelection.create(selection)
+  if (edition) {
+    const filename = basename(inventory.wikipedia.destination)
+    const selection = { option_id: edition, url: inventory.wikipedia.url, filename, status: 'installed' }
+    const previous = await WikipediaSelection.query().first()
+    if (previous) await previous.merge(selection).save()
+    else await WikipediaSelection.create(selection)
+  }
 
-  const library = new KiwixLibraryService()
-  await library.ensureLibraryXmlHealthy()
-  let books = await library.getBookCount()
-  if (books !== inventory.zim_count) books = await library.rebuildFromDisk()
-  if (books !== inventory.zim_count) throw new Error(`Registered ${books} of ${inventory.zim_count} Kiwix archives`)
-  const reconciliation = await new CollectionManifestService().reconcileFromFilesystem()
-  if (reconciliation.zim !== books - 1) {
-    throw new Error(`Registered ${reconciliation.zim} of ${books - 1} curated ZIMs in Command Center`)
+  if (inventory.zim_count) {
+    const library = new KiwixLibraryService()
+    await library.ensureLibraryXmlHealthy()
+    let books = await library.getBookCount()
+    if (books !== inventory.zim_count) books = await library.rebuildFromDisk()
+    if (books !== inventory.zim_count) throw new Error(`Registered ${books} of ${inventory.zim_count} Kiwix archives`)
+  }
+  if (inventory.zim_count || inventory.planet) {
+    const reconciliation = await new CollectionManifestService().reconcileFromFilesystem()
+    const curated = inventory.zim_count - Number(Boolean(edition))
+    if (reconciliation.zim !== curated) {
+      throw new Error(`Registered ${reconciliation.zim} of ${curated} curated ZIMs in Command Center`)
+    }
   }
   const planet = inventory.planet
-  await InstalledResource.updateOrCreate({ resource_type: 'map', resource_id: 'planet' }, {
-    version: planet.version, url: planet.url, file_path: join('/app/storage/maps/pmtiles', planet.name),
-    file_size_bytes: planet.bytes, installed_at: DateTime.now(),
-  })
+  if (planet) {
+    await InstalledResource.updateOrCreate({ resource_type: 'map', resource_id: 'planet' }, {
+      version: planet.version, url: planet.url, file_path: join('/app/storage/maps/pmtiles', planet.name),
+      file_size_bytes: planet.bytes, installed_at: DateTime.now(),
+    })
+  }
 }
 
 async function ensureApps(inventory) {
@@ -63,7 +80,11 @@ async function ensureApps(inventory) {
   const { SERVICE_NAMES } = await import('./constants/service_names.js')
   // Use the release's published commands, volume mounts and web ports. These
   // containers are tracked by NOMAD under its usual names and network.
-  for (const key of ['KIWIX', 'QDRANT', 'OLLAMA', 'CYBERCHEF', 'FLATNOTES', 'KOLIBRI_GEN2']) {
+  const keys = ['CYBERCHEF', 'FLATNOTES']
+  if (inventory.zim_count) keys.push('KIWIX')
+  if (Object.keys(inventory.models).length) keys.push('QDRANT', 'OLLAMA')
+  if (inventory.channel) keys.push('KOLIBRI_GEN2')
+  for (const key of keys) {
     const name = SERVICE_NAMES[key]
     const service = await Service.findByOrFail('service_name', name)
     if (!Object.hasOwn(inventory.images, service.container_image)) {
@@ -143,7 +164,7 @@ try {
   const inventory = await offline('inventory.json')
   await registerContent(inventory)
   await ensureApps(inventory)
-  await indexDrugReference(inventory.drug_parts)
+  if (inventory.drug_parts.length) await indexDrugReference(inventory.drug_parts)
 } finally {
   await app.terminate()
 }

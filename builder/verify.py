@@ -13,7 +13,7 @@ import subprocess
 from threading import Event
 import time
 
-from nomad import GIB, TARGET_BYTES, write_json
+from nomad import GIB, write_json
 from provision import fingerprint
 
 
@@ -83,17 +83,24 @@ def run_vm(args, lock_path, work):
         raise ValueError("the WSL kernel must expose /dev/net/tun for the isolated private network")
     if install:
         image, digest, peak = image_identity(args.output, lock_path)
-        target_size = TARGET_BYTES if peak <= TARGET_BYTES else ((peak + GIB - 1) // GIB) * GIB
+        target_size = args.verify_target_bytes
+        if target_size is None:
+            target_size = ((peak + GIB - 1) // GIB) * GIB
+        if target_size <= 0 or target_size % 512:
+            raise ValueError("--verify-target-bytes must be a positive multiple of 512 bytes")
         if target.exists():
             raise ValueError(f"{target} already exists. Use the boot phase after installer shutdown "
                              "or select a fresh workspace for another install.")
+        needed = min(peak, target_size) + 8 * GIB
         for volume in (work, args.wsl_volume):
-            if shutil.disk_usage(volume).free < peak + 8 * GIB:
-                raise ValueError(f"{volume} needs {peak + 8 * GIB:,} free bytes for the VM")
+            if shutil.disk_usage(volume).free < needed:
+                raise ValueError(f"{volume} needs {needed:,} free bytes for the VM")
         shutil.copyfile(FIRMWARE / "OVMF_VARS_4M.fd", variables)
         with target.open("xb") as stream:
             stream.truncate(target_size)
     else:
+        if args.verify_target_bytes is not None:
+            raise ValueError("--verify-target-bytes applies to the install phase")
         session = json.loads(receipt.read_text())
         target_size = session["target_bytes"]
         if target.stat().st_size != target_size or not target.stat().st_blocks:

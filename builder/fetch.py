@@ -225,15 +225,16 @@ def parallel_download(item, partial, receipt, key):
 
 
 def content_checks(path, item):
-    if item["id"] == "zim:wikipedia_en_all_maxi":
+    if edition := upstream.wikipedia_edition(item):
+        flavour = edition.removeprefix("all-")
         metadata = {
             key: upstream.run(["zimdump", "show", f"--url={key}", "--ns=M", str(path)]).strip()
             for key in ("Language", "Name", "Flavour", "Date")
         }
         if (metadata["Language"] not in ("eng", "en")
-                or metadata["Name"] not in ("wikipedia_en_all", "wikipedia_en_all_maxi")
-                or metadata["Flavour"] != "maxi" or not metadata["Date"].startswith(item["version"])):
-            raise ValueError(f"unexpected illustrated Wikipedia metadata {metadata}")
+                or metadata["Name"] not in ("wikipedia_en_all", f"wikipedia_en_all_{flavour}")
+                or metadata["Flavour"] != flavour or not metadata["Date"].startswith(item["version"])):
+            raise ValueError(f"unexpected {edition} Wikipedia metadata {metadata}")
     if item.get("import_method") == "drug-label-ingest":
         with zipfile.ZipFile(path) as archive:
             if len(archive.namelist()) != 1 or archive.testzip() is not None:
@@ -268,7 +269,7 @@ def obtain(item, cache, journal, *, seed=None, extract=None, headers=None):
         upstream.run(["xorriso", "-osirrox", "on", "-indev", str(source),
                       "-extract", item["member"], str(partial)])
     parallel_state = partial.with_name(partial.name + ".aria2")
-    parallel = item["id"] in ("maps:planet", "zim:wikipedia_en_all_maxi") and shutil.which("aria2c")
+    parallel = (item["id"] == "maps:planet" or upstream.wikipedia_edition(item)) and shutil.which("aria2c")
     if parallel_state.exists() and not parallel:
         raise ValueError("aria2c is required to resume the segmented partial file")
     for attempt in range(4):
@@ -478,6 +479,8 @@ def acquire(item, args, journal, iso):
 def fetch(lock, args, write_json):
     if not lock or not lock["ready"]:
         raise ValueError("run prepare to resolve the full selection before fetching")
+    if not set(upstream.WIKIPEDIA_EDITIONS).issubset(map(upstream.wikipedia_edition, lock["artifacts"])):
+        raise ValueError("run prepare to add the missing Wikipedia editions")
     session()
     for command in ("b3sum", "xorriso", "zimdump"):
         if not shutil.which(command):

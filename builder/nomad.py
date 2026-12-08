@@ -16,7 +16,6 @@ import upstream
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "nomad.lock.json"
-TARGET_BYTES = 1_000_000_000_000
 GIB = 1024**3
 DEFAULT_BASE = Path("/mnt/c/Users/Joe/NOMAD")
 
@@ -38,11 +37,15 @@ def volume(path):
     return windows_drive[1].upper() + ":" if windows_drive else None
 
 
-def capacity(lock, args, verified=None, cache_complete=False):
+def capacity(lock, args, verified=None, cache_complete=False, *, catalog=None):
+    import content
+    from provision import content_catalog, transfer_plan
+
     verified = verified or {}
-    groups, actual_groups = {}, {}
+    groups, actual_groups, sizes = {}, {}, {}
+    entries = list(upstream.iter_artifacts(lock))
     sizes_unknown = []
-    for item in upstream.iter_artifacts(lock):
+    for item in entries:
         category = item["id"].split(":", 1)[0]
         if category == "zim" and "wikipedia" in item.get("memberships", []):
             category = "wikipedia"
@@ -50,6 +53,7 @@ def capacity(lock, args, verified=None, cache_complete=False):
             continue
         record = verified.get(item["destination"])
         size = record["bytes"] if record else item["bytes"]
+        sizes[item["destination"]] = size or 0
         groups[category] = groups.get(category, 0) + (size or 0)
         if record:
             actual_groups[category] = actual_groups.get(category, 0) + size
@@ -64,15 +68,18 @@ def capacity(lock, args, verified=None, cache_complete=False):
     images = [item for item in lock["artifacts"] if item.get("import_method") == "docker-load"]
     registry_layers = {layer["digest"]: layer["size"] for image in images for layer in image["layers"]}
     compressed_images = sum(image["compressed_registry_bytes"] for image in images)
-    # Direct-copy content is a lower bound. Add explicit planning allowances
-    # until the later tasks can measure expansion, staging and filesystem overhead.
-    internal_floor = sum(groups.get(key, 0) for key in ("zim", "wikipedia", "kolibri", "models", "maps"))
     docker_exports = image_record["bytes"] if image_record else 3 * compressed_images
     if not image_record:
         sizes_unknown += [item["id"] for item in images]
     cache_estimate = known_cache if image_record else known_cache + docker_exports
     image_estimate = math.ceil(cache_estimate * 1.02) + GIB
-    target_estimate = internal_floor + docker_exports + 3 * compressed_images + 10 * groups.get("openfda", 0) + 40 * GIB
+    if catalog is None:
+        sizes[upstream.IMAGE_ARCHIVE] = docker_exports
+        _, transfer_groups = transfer_plan(entries)
+        catalog = content_catalog(sizes, transfer_groups, images, 32 * 1024**2)
+    default = content.default_selection()
+    internal_floor = sum(catalog["staged_bytes"][group] for group in content.chosen_groups(default))
+    target_estimate = content.space(catalog, default)
     wsl_backing = volume(args.wsl_volume)
     placements = [
         ("cache", args.cache, known_cache, cache_estimate, volume(args.cache) or wsl_backing),
@@ -115,24 +122,17 @@ def capacity(lock, args, verified=None, cache_complete=False):
         "external_drive_planning_bytes": image_estimate,
         "minimum_external_drive_actual_bytes": None,
         "internal_target": {
-            "nominal_bytes": TARGET_BYTES,
-            "peak_lower_bound_bytes": internal_floor,
+            "default_staged_planning_bytes": internal_floor,
             "peak_planning_bytes": target_estimate,
             "peak_actual_bytes": None,
-            "planning_headroom_bytes_against_nominal": TARGET_BYTES - target_estimate,
-            "comparison": (
-                "known lower bound exceeds 1 TB" if internal_floor > TARGET_BYTES
-                else "planning estimate exceeds 1 TB" if target_estimate > TARGET_BYTES
-                else "planning estimate fits 1 TB" if lock["ready"]
-                else "undetermined while dependencies remain unresolved"
-            ),
+            "staged_bytes_by_group": catalog["staged_bytes"],
         },
         "planning_assumptions": [
             "Docker exports use three times their compressed registry size before layer deduplication.",
             "The final image adds 2% plus 1 GiB for partitions, filesystems and derived map assets.",
-            "The target stages the Docker archive and reserves three times compressed registry bytes for loaded images.",
+            "The target stages the existing Docker archive and reserves three times the unique compressed image bytes for expansion.",
             "The target reserves ten times the openFDA ZIP size for staging, expansion and indexing.",
-            "The target reserves 40 GiB for Ubuntu, local packages and free-space margin.",
+            "The target reserves 40 GiB for Ubuntu and free-space margin, including space for the EFI partition.",
             "The WSL temporary workspace and VM overhead each reserve 8 GiB.",
         ],
     }
@@ -164,6 +164,7 @@ def main():
     parser.add_argument("--iso", type=Path, help="local Ubuntu 26.04.1 Desktop amd64 ISO")
     parser.add_argument("--verify-phase", choices=("install", "boot"), default="install",
                         help="start the offline installer or boot its internal disk")
+    parser.add_argument("--verify-target-bytes", type=int, help="capacity of a new disposable VM disk in bytes")
     args = parser.parse_args()
 
     for key in ("cache", "output", "workspace", "wsl_volume"):
@@ -174,10 +175,13 @@ def main():
     try:
         if args.action in ("build", "verify") and os.geteuid():
             # Resolve storage as the invoking user before sudo changes HOME.
-            os.execvp("sudo", ["sudo", "--", str(ROOT / "nomad"), args.action,
-                               "--cache", str(args.cache), "--output", str(args.output),
-                               "--workspace", str(args.workspace), "--wsl-volume", str(args.wsl_volume),
-                               "--verify-phase", args.verify_phase])
+            command = ["sudo", "--", str(ROOT / "nomad"), args.action,
+                       "--cache", str(args.cache), "--output", str(args.output),
+                       "--workspace", str(args.workspace), "--wsl-volume", str(args.wsl_volume),
+                       "--verify-phase", args.verify_phase]
+            if args.verify_target_bytes is not None:
+                command += ["--verify-target-bytes", str(args.verify_target_bytes)]
+            os.execvp("sudo", command)
         args.workspace.mkdir(parents=True, exist_ok=True)
         args.output.mkdir(parents=True, exist_ok=True)
         print(f"Cache directory {args.cache}", flush=True)
@@ -222,6 +226,8 @@ def main():
                 with tempfile.TemporaryDirectory(prefix="prepare-", dir=args.workspace) as temp:
                     lock = upstream.resolve(iso, Path(temp))
                     save_snapshots(lock, Path(temp), args.cache)
+                write_json(LOCK, lock)
+            elif upstream.extend_wikipedia(lock, args.cache):
                 write_json(LOCK, lock)
             report = args.output / "capacity.json"
             write_json(report, capacity(lock, args))

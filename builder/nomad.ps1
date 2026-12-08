@@ -6,7 +6,8 @@ param(
     [string]$Output,
     [string]$Iso,
     [ValidateSet('install', 'boot')]
-    [string]$VerifyPhase = 'install'
+    [string]$VerifyPhase = 'install',
+    [long]$VerifyTargetBytes
 )
 $ErrorActionPreference = 'Stop'
 $config = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'config.json') | ConvertFrom-Json
@@ -24,6 +25,11 @@ foreach ($entry in $paths.GetEnumerator()) {
     $linuxArgs += @($entry.Key, $linuxPath)
 }
 $linuxArgs += @('--wsl-volume', $config.wslVolume)
-if ($Action -eq 'verify') { $linuxArgs += @('--verify-phase', $VerifyPhase) }
+if ($Action -eq 'verify') {
+    $linuxArgs += @('--verify-phase', $VerifyPhase)
+    if ($PSBoundParameters.ContainsKey('VerifyTargetBytes')) {
+        $linuxArgs += @('--verify-target-bytes', [string]$VerifyTargetBytes)
+    }
+}
 & wsl.exe -d $config.distro --exec $config.builder @linuxArgs
 exit $LASTEXITCODE

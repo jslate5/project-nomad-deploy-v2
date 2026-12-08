@@ -79556,6 +79556,34 @@
       "last_modified": "Thu, 26 Feb 2026 02:08:20 GMT"
     },
     {
+      "id": "zim:wikipedia_en_all_mini",
+      "version": "2026-06",
+      "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_mini_2026-06.zim",
+      "destination": "zim/wikipedia_en_all_mini_2026-06.zim",
+      "bytes": 12531679311,
+      "digest": "sha256:1d0f8178709481c831272d95f95dccc030e9193e38e732b86b1938ae2606226e",
+      "memberships": [
+        "wikipedia"
+      ],
+      "import_method": "kiwix-library",
+      "etag": "\"6a33f4c7-2eaf2404f\"",
+      "last_modified": "Thu, 18 Jun 2026 13:38:15 GMT"
+    },
+    {
+      "id": "zim:wikipedia_en_all_nopic",
+      "version": "2026-06",
+      "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-06.zim",
+      "destination": "zim/wikipedia_en_all_nopic_2026-06.zim",
+      "bytes": 52690706555,
+      "digest": "sha256:441a56d9e05b2d98f8ae9acb7986a513ed47904d73852c92dc6b7d50baa122e5",
+      "memberships": [
+        "wikipedia"
+      ],
+      "import_method": "kiwix-library",
+      "etag": "\"6a3e4034-c449c607b\"",
+      "last_modified": "Fri, 26 Jun 2026 09:02:44 GMT"
+    },
+    {
       "id": "zim:wikipedia_en_medicine_maxi",
       "version": "2026-10",
       "url": "https://download.kiwix.org/zim/wikipedia/wikipedia_en_medicine_maxi_2026-10.zim",

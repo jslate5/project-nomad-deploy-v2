@@ -3,20 +3,20 @@
 import axios from 'axios'
 import { readFile } from 'node:fs/promises'
 
-const catalog = new Map([
-  ['https://build-metadata.protomaps.dev/builds.json', '/offline/builds.json'],
-])
+const mapCatalogUrl = 'https://build-metadata.protomaps.dev/builds.json'
 
 axios.interceptors.request.use((config) => {
   const url = axios.getUri(config)
-  if (catalog.has(url)) {
-    config.adapter = async () => ({
-      config,
-      data: JSON.parse(await readFile(catalog.get(url), 'utf8')),
-      headers: {},
-      status: 200,
-      statusText: 'OK',
-    })
+  if (url === mapCatalogUrl) {
+    config.adapter = async () => {
+      let data = []
+      try {
+        data = JSON.parse(await readFile('/offline/builds.json', 'utf8'))
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+      return { config, data, headers: {}, status: 200, statusText: 'OK' }
+    }
   }
   return config
 })

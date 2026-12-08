@@ -31,6 +31,7 @@ KOLIBRI = "https://studio.learningequality.org"
 CHANNEL = "c9d7f950ab6b5a1199e3d6c10d7f0103"
 FDA = "https://api.fda.gov/download.json"
 KIWIX = "https://library.kiwix.org/catalog/v2/entries"
+WIKIPEDIA_EDITIONS = ("all-mini", "all-nopic", "all-maxi")
 DEFAULT_CHAT = "llama3.2:1b-text-q2_K"
 MODELS = ("llama3.1:8b-text-q4_1", "deepseek-r1:1.5b", DEFAULT_CHAT, "nomic-embed-text:v1.5")
 SEED_IMAGES = ("kiwix-serve", "qdrant", "ollama", "cyberchef", "flatnotes", "kolibri")
@@ -210,12 +211,41 @@ def kiwix_selection(files):
             if not tier.get("includesTier"):
                 break
             tier = tiers[tier["includesTier"]]
-    wiki = json.loads(files["collections/wikipedia.json"])["options"]
-    specs["wikipedia_en_all_maxi"] = {
-        **next(entry for entry in wiki if entry["id"] == "all-maxi"),
-        "id": "wikipedia_en_all_maxi", "memberships": ["wikipedia"],
-    }
+    for spec in wikipedia_specs(json.loads(files["collections/wikipedia.json"])):
+        specs[spec["id"]] = spec
     return specs
+
+
+def wikipedia_specs(manifest):
+    options = {entry["id"]: entry for entry in manifest["options"]}
+    for edition in WIKIPEDIA_EDITIONS:
+        yield {**options[edition], "id": "wikipedia_en_" + edition.replace("-", "_"),
+               "memberships": ["wikipedia"]}
+
+
+def wikipedia_edition(item):
+    for edition in WIKIPEDIA_EDITIONS:
+        if item["id"] == "zim:wikipedia_en_" + edition.replace("-", "_"):
+            return edition
+    return None
+
+
+def extend_wikipedia(lock, cache):
+    """Add only missing editions without refreshing any of the verified pins."""
+    if {wikipedia_edition(item) for item in lock["artifacts"]} >= set(WIKIPEDIA_EDITIONS):
+        return False
+    source = next(item for item in lock["artifacts"] if item["id"] == "nomad:collections/wikipedia.json")
+    path = cache / source["destination"]
+    data = path.read_bytes() if path.is_file() else get(source["url"])
+    if sha(data) != source["digest"]:
+        raise ValueError("Wikipedia options differ from the pinned NOMAD manifest")
+    existing = {entry["id"] for entry in lock["artifacts"]}
+    additions = []
+    for spec in wikipedia_specs(json.loads(data)):
+        if "zim:" + spec["id"] not in existing:
+            additions.extend(zim(spec))
+    lock["artifacts"] = sorted([*lock["artifacts"], *additions], key=lambda item: item["id"])
+    return True
 
 
 def zim(spec):
@@ -272,6 +302,10 @@ def zim(spec):
     except (OSError, ET.ParseError):
         # A download URL can remain available when its optional metalink is not.
         pass
+    if ("wikipedia" in spec["memberships"] and
+            (not metadata["bytes"] or not digest
+             or Path(urllib.parse.urlsplit(url).path).name != f"{identity}_{version}.zim")):
+        raise ValueError(f"missing or inconsistent Wikipedia edition, size or checksum for {url}")
     return [artifact(f"zim:{identity}", version, url, "zim/" + url.rsplit("/", 1)[1],
                      digest=digest, memberships=spec["memberships"],
                      import_method="kiwix-library", **metadata)]

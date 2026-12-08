@@ -19,8 +19,9 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
+import content
 import upstream
-from nomad import GIB, TARGET_BYTES, write_json
+from nomad import GIB, write_json
 
 HERE = Path(__file__).resolve().parent
 BASE = Path("/opt/project-nomad")
@@ -164,7 +165,37 @@ def archive_check(path, images):
                     raise ValueError(f"archive has an unexpected layer size for {item['reference']}")
 
 
-def payload(args):
+def transfer_plan(entries):
+    transfers = {
+        item["destination"]: target for item in entries
+        if item.get("import_method") != "docker-load" and (target := destination(item)) is not None
+    }
+    transfers[upstream.IMAGE_ARCHIVE] = ARCHIVE
+    if len(set(transfers.values())) != len(transfers):
+        raise ValueError("multiple payload entries would overwrite a target file")
+    groups = {item["destination"]: content.payload_group(item) for item in entries
+              if item["destination"] in transfers}
+    groups[upstream.IMAGE_ARCHIVE] = "core"
+    return transfers, groups
+
+
+def content_catalog(sizes, groups, images, world_bytes, manifest_hash=None, world_sha256=None):
+    buckets = dict.fromkeys(("core", *content.GROUPS, *content.EDITIONS), 0)
+    del buckets["wikipedia"]
+    for name, group in groups.items():
+        buckets[group] += sizes[name]
+    buckets["maps"] += world_bytes
+    layers = {layer["digest"]: layer["size"] for image in images for layer in image["layers"]}
+    manifests = {image["digest"]: image["manifest_bytes"] for image in images}
+    return {
+        "schema": 1, "manifest_sha256": manifest_hash,
+        "staged_bytes": buckets, "temporary_bytes": {"drug": 9 * buckets["drug"]},
+        "docker_expansion_bytes": 3 * (sum(layers.values()) + sum(manifests.values())),
+        "ubuntu_and_margin_bytes": 40 * GIB, "world_sha256": world_sha256,
+    }
+
+
+def payload(args, selection=None, *, verbose=True):
     lock = read_json(args.lock)
     report = read_json(args.manifest)
     if not lock["ready"] or report["complete"] is not True or report["lock_sha256"] != fingerprint(lock):
@@ -196,41 +227,45 @@ def payload(args):
             raise ValueError(f"missing verified SHA-256 for {name}")
 
     archive_check(args.payload / upstream.IMAGE_ARCHIVE, images)
-    transfers = {
-        item["destination"]: target for item in entries
-        if item.get("import_method") != "docker-load" and (target := destination(item)) is not None
-    }
-    transfers[upstream.IMAGE_ARCHIVE] = ARCHIVE
-    if len(set(transfers.values())) != len(transfers):
-        raise ValueError("multiple payload entries would overwrite a target file")
-
+    transfers, transfer_groups = transfer_plan(entries)
     planet = next(item for item in entries if item["id"] == "maps:planet")
-    channel = next(item for item in entries if item["id"] == "kolibri:channel")
-    wikipedia = next(item for item in entries if "wikipedia" in item.get("memberships", []))
-    drug_parts = [item for item in entries if item.get("import_method") == "drug-label-ingest"]
-    expanded_images = sum(item["compressed_registry_bytes"] for item in images) * 3
-    drug_bytes = sum(files[item["destination"]]["bytes"] for item in drug_parts)
-    staged_bytes = sum(files[name]["bytes"] for name in transfers)
+    manifest_hash = fingerprint(report)
     world_bytes = check_world(args.world, planet) if args.world else 32 * 1024**2
-    peak = staged_bytes + world_bytes + expanded_images + 9 * drug_bytes + 40 * GIB
-    inventory = {
-        "manifest_sha256": fingerprint(report), "lock_sha256": report["lock_sha256"],
-        "images": {item["reference"]: item["digest"] for item in images},
-        "models": {item["tag"]: item["digest"].removeprefix("sha256:") for item in entries if "tag" in item},
-        "cpu_default": lock["ollama"]["cpu_default"],
-        "channel": {key: channel[key] for key in ("channel_id", "version")},
-        "course_files": channel["storage"]["objects"],
-        "zim_count": sum(item.get("import_method") == "kiwix-library" for item in entries),
-        "wikipedia": wikipedia,
-        "planet": {"path": str(destination(planet)), "name": destination(planet).name, "version": planet["version"],
-                   "url": planet["url"], "bytes": planet["bytes"], "derived": planet["derived_basemap"]},
-        "drug_parts": drug_parts, "staged_bytes": staged_bytes, "peak_target_planning_bytes": peak,
+    catalog = content_catalog({name: record["bytes"] for name, record in files.items()},
+                              transfer_groups, images, world_bytes, manifest_hash,
+                              digest(args.world) if args.world else None)
+    if selection is None:
+        selection = content.default_selection()
+    chosen = set(content.chosen_groups(selection))
+    transfers = {name: target for name, target in transfers.items() if transfer_groups[name] in chosen}
+    selected = [item for item in entries if item["destination"] in transfers
+                and item.get("import_method") != "docker-load"]
+    channel = next((item for item in selected if item["id"] == "kolibri:channel"), None)
+    wikipedia = next((item for item in selected if upstream.wikipedia_edition(item)), None)
+    world = {
+        "path": str(destination(planet)), "name": destination(planet).name, "version": planet["version"],
+        "url": planet["url"], "bytes": planet["bytes"], "derived": planet["derived_basemap"],
     }
-    print(f"{len(files):,} cache files reconciled by path and length, {len(images)} pinned image manifests")
-    print(f"{len(transfers):,} target input files, {staged_bytes:,} bytes before map derivation")
-    print(f"Peak internal target planning requirement {peak:,} bytes "
-          f"({TARGET_BYTES - peak:+,} bytes against nominal 1 TB)", flush=True)
-    return files, transfers, inventory
+    inventory = {
+        "manifest_sha256": manifest_hash, "lock_sha256": report["lock_sha256"],
+        "selection": selection,
+        "images": {item["reference"]: item["digest"] for item in images},
+        "models": {item["tag"]: item["digest"].removeprefix("sha256:") for item in selected if "tag" in item},
+        "cpu_default": lock["ollama"]["cpu_default"] if "ai" in chosen else "",
+        "channel": {key: channel[key] for key in ("channel_id", "version")} if channel else None,
+        "course_files": channel["storage"]["objects"] if channel else {},
+        "zim_count": sum(item.get("import_method") == "kiwix-library" for item in selected),
+        "wikipedia": wikipedia,
+        "planet": world if "maps" in chosen else None,
+        "drug_parts": [item for item in selected if item.get("import_method") == "drug-label-ingest"],
+        "staged_bytes": sum(files[name]["bytes"] for name in transfers),
+        "peak_target_planning_bytes": content.space(catalog, selection),
+    }
+    if verbose:
+        print(f"{len(files):,} cache files reconciled by path and length, {len(images)} pinned image manifests")
+        print(f"{len(transfers):,} target input files, {inventory['staged_bytes']:,} bytes before derived map assets")
+        print(f"Peak internal target planning requirement {inventory['peak_target_planning_bytes']:,} bytes", flush=True)
+    return files, transfers, inventory, catalog
 
 
 def check_world(path, planet):
@@ -269,7 +304,7 @@ def stage_files(args, root, files, transfers):
                     pending.add(pool.submit(transfer, entry))
 
 
-def stage(args, files, transfers, inventory):
+def stage(args, files, transfers, inventory, catalog):
     root = args.target.resolve()
     if root == Path("/"):
         raise ValueError("--target must be the mounted Ubuntu installation")
@@ -279,23 +314,38 @@ def stage(args, files, transfers, inventory):
     with (state / "provision.lock").open("a") as gate:
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
         receipt = state / "inventory.json"
+        approval = state / "selection.json"
+        approved = {"selection": inventory["selection"], "manifest_sha256": inventory["manifest_sha256"],
+                    "catalog_sha256": fingerprint(catalog)}
+        if args.approval:
+            recorded = read_json(args.approval)
+            if any(recorded[key] != value for key, value in approved.items()):
+                raise ValueError("confirmed selection or media differs from the staging inventory")
+            if recorded["disk"]["size"] < inventory["peak_target_planning_bytes"]:
+                raise ValueError("the selected content exceeds the confirmed disk capacity")
+            approved = recorded
+        if approval.exists() and read_json(approval) != approved:
+            raise ValueError("the approved content, target or media differs from the earlier staging attempt")
         if receipt.exists():
-            current = read_json(receipt)["manifest_sha256"]
-            if current != inventory["manifest_sha256"]:
-                raise ValueError("this installation was already staged from a different cache manifest")
+            current = read_json(receipt)
+            if (current["manifest_sha256"], current.get("selection", content.default_selection())) != (
+                    inventory["manifest_sha256"], inventory["selection"]):
+                raise ValueError("this installation was already staged from a different selection or media")
             print(f"NOMAD payload already staged in {root}")
             return
+        atomic_text(approval, json.dumps(approved) + "\n", 0o600)
+        subprocess.run(["sync", "-f", approval], check=True)
 
         stage_files(args, root, files, transfers)
 
-        if args.world:
+        if args.world and inventory["planet"]:
             world = root / Path(inventory["planet"]["path"]).relative_to("/")
             world = world.with_name(inventory["planet"]["derived"]["filename"])
-            copy_verified(args.world, world, {"bytes": args.world.stat().st_size, "sha256": digest(args.world)})
+            copy_verified(args.world, world, {"bytes": args.world.stat().st_size, "sha256": catalog["world_sha256"]})
 
         runtime = state / "runtime"
         runtime.mkdir(exist_ok=True)
-        for path in (HERE / "provision.py", HERE / "nomad.py", HERE / "upstream.py",
+        for path in (HERE / "provision.py", HERE / "nomad.py", HERE / "upstream.py", HERE / "content.py",
                      HERE / "target/activate.mjs", HERE / "target/http-preload.mjs"):
             shutil.copyfile(path, runtime / path.name)
         unit = root / "etc/systemd/system" / UNIT
@@ -371,8 +421,9 @@ def prepare_compose(inventory):
         {"type": "bind", "source": str(source), "target": target, "read_only": True}
         for source, target in [
             *((STATE / name, f"/offline/{name}") for name in (
-                "inventory.json", "builds.json", "kiwix-categories.json", "maps.json", "wikipedia.json",
+                "inventory.json", "kiwix-categories.json", "maps.json", "wikipedia.json",
             )),
+            *([(STATE / "builds.json", "/offline/builds.json")] if inventory["planet"] else []),
             (STATE / "runtime/activate.mjs", "/app/nomad-offline-activate.mjs"),
             (STATE / "runtime/http-preload.mjs", "/app/nomad-offline-preload.mjs"),
             *((STATE / "compiled" / relative, f"/app/{relative}") for relative in PATCHES),
@@ -404,7 +455,7 @@ def wait_http(port, path="/", *, headers=None):
             time.sleep(2)
 
 
-def check_services(inventory):
+def check_models(inventory):
     with wait_http(11434, "/api/tags") as response:
         tags = json.load(response)["models"]
     if {model["name"]: model["digest"] for model in tags} != inventory["models"]:
@@ -418,7 +469,9 @@ def check_services(inventory):
     chat_tags = {name for name in inventory["models"] if "embed" not in name}
     if not models or models[0]["name"] != inventory["cpu_default"] or {model["name"] for model in models} != chat_tags:
         raise ValueError("Command Center chat model inventory or CPU default differs from the lock")
-    planet = inventory["planet"]
+
+
+def check_maps(planet):
     with wait_http(8080, "/api/maps/styles", headers={"Host": "192.168.1.10:8080"}) as response:
         styles = json.load(response)
     for name in (planet["name"], planet["derived"]["filename"]):
@@ -429,7 +482,20 @@ def check_services(inventory):
         with wait_http(8080, f"/pmtiles/{name}", headers={"Range": "bytes=0-126"}) as response:
             if response.status != 206 or len(response.read(127)) != 127:
                 raise ValueError(f"Command Center did not serve a PMTiles range for {name}")
-    for port, path in ((8090, "/catalog/v2/entries"), (8100, "/"), (8200, "/"), (8310, "/"), (6333, "/readyz")):
+
+
+def check_services(inventory):
+    endpoints = [(8080, "/api/health"), (8100, "/"), (8200, "/")]
+    if inventory["models"]:
+        check_models(inventory)
+        endpoints.append((6333, "/readyz"))
+    if inventory["planet"]:
+        check_maps(inventory["planet"])
+    if inventory["zim_count"]:
+        endpoints.append((8090, "/catalog/v2/entries"))
+    if inventory["channel"]:
+        endpoints.append((8310, "/"))
+    for port, path in endpoints:
         with wait_http(port, path):
             print(f"Service ready at port {port}{path}", flush=True)
 
@@ -459,7 +525,25 @@ def activate(inventory):
                      "--entrypoint", "cat", ADMIN, f"/app/{relative}", capture=True)
         atomic_text(STATE / "compiled" / relative, adapt(relative, source))
 
-    planet = inventory["planet"]
+    if inventory["planet"]:
+        prepare_maps(inventory["planet"])
+    prepare_compose(inventory)
+    run(*COMPOSE, "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "900")
+    if inventory["channel"]:
+        prepare_kolibri(inventory)
+    run(*COMPOSE, "exec", "-T", "admin", "node", "nomad-offline-activate.mjs")
+    check_services(inventory)
+    ARCHIVE.unlink(missing_ok=True)
+    (STATE / "base-assets.tar.gz").unlink(missing_ok=True)
+    for item in inventory["drug_parts"]:
+        destination(item).unlink(missing_ok=True)
+    shutil.rmtree(KOLIBRI_EXPORT, ignore_errors=True)
+    atomic_text(STATE / "status", "complete\n")
+    atomic_text(STATE / "complete", "complete\n")
+    print("NOMAD offline provisioning complete", flush=True)
+
+
+def prepare_maps(planet):
     maps = BASE / "storage/maps"
     if not (STATE / "map-assets-installed").exists():
         with tarfile.open(STATE / "base-assets.tar.gz") as source:
@@ -483,20 +567,6 @@ def activate(inventory):
         check_world(temporary, planet)
         temporary.replace(world)
     check_world(world, planet)
-
-    prepare_compose(inventory)
-    run(*COMPOSE, "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "900")
-    prepare_kolibri(inventory)
-    run(*COMPOSE, "exec", "-T", "admin", "node", "nomad-offline-activate.mjs")
-    check_services(inventory)
-    ARCHIVE.unlink(missing_ok=True)
-    (STATE / "base-assets.tar.gz").unlink(missing_ok=True)
-    for item in inventory["drug_parts"]:
-        destination(item).unlink(missing_ok=True)
-    shutil.rmtree(KOLIBRI_EXPORT, ignore_errors=True)
-    atomic_text(STATE / "status", "complete\n")
-    atomic_text(STATE / "complete", "complete\n")
-    print("NOMAD offline provisioning complete", flush=True)
 
 
 def prepare_kolibri(inventory):
@@ -557,6 +627,7 @@ def main():
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--target", type=Path)
     parser.add_argument("--world", type=Path, help="local zoom-5 PMTiles extract from the locked planet")
+    parser.add_argument("--approval", type=Path, help="selection and disk confirmed in the installer console")
     args = parser.parse_args()
     try:
         if args.action == "activate":
@@ -578,7 +649,8 @@ def main():
         else:
             if not args.payload or not args.manifest or (args.action == "stage" and not args.target):
                 parser.error("check and stage need --payload and --manifest; stage also needs --target")
-            result = payload(args)
+            selection = read_json(args.approval)["selection"] if args.approval else None
+            result = payload(args, selection)
             if args.action == "stage":
                 stage(args, *result)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as error:
